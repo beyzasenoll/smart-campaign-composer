@@ -22,7 +22,8 @@ Listed in the order we plan to build them.
   down" part there)
 
 **Database and fake customers**
-- [ ] AC-3: Setup creates all tables in an empty database. Running it again changes nothing.
+- [x] AC-3: Setup creates all tables in an empty database. Running it again changes nothing.
+  (verified: `TestRunCreatesTables`, `TestRunAgainChangesNothing`, `TestTableRules`)
 - [ ] AC-4: When a migration fails, setup stops with an error that names the migration, and exits
   with a non-zero code.
 - [ ] AC-5: On an empty database, setup creates exactly 5,000 users with shopping events. When users

@@ -15,13 +15,42 @@ services:
     command: python -B -m unittest -v test_export_sessions
 
   go-tests:
-    image: golang:1.27.5 # not Alpine: the race detector needs a C compiler
-    network_mode: none
+    build:
+      context: backend
+      # Not Alpine: the race detector needs a C compiler.
+      dockerfile_inline: |
+        FROM golang:1.27.5
+        WORKDIR /backend
+        COPY go.mod go.sum ./
+        RUN go mod download
+    networks: [isolated]
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      TEST_DATABASE_URL: postgres://postgres:test@database:5432/postgres
     volumes:
       - ./backend:/backend:ro
       - go-build-cache:/root/.cache/go-build
     working_dir: /backend
-    command: sh -c "go vet ./... && go test -race ./..."
+    # -count=1: Go can't tell that a database changed, so it must not reuse old results.
+    command: sh -c "go vet -tags=integration ./... && go test -race -count=1 -tags=integration ./..."
+
+  database:
+    image: postgres:18.7-alpine
+    networks: [isolated]
+    environment:
+      POSTGRES_PASSWORD: test
+    tmpfs: /var/lib/postgresql # in memory, so nothing is left behind
+    healthcheck:
+      # Over TCP, because the image runs a temporary server without TCP while it prepares itself.
+      test: pg_isready -h 127.0.0.1 -U postgres
+      interval: 1s
+      retries: 60
+
+networks:
+  isolated:
+    internal: true # tests can't reach the internet
 
 volumes:
   go-build-cache:

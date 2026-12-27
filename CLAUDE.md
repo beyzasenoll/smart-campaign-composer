@@ -8,7 +8,8 @@ Stack: Go backend, Vue.js frontend, Claude API.
 
 ## Status
 
-Milestone 01, `docs/specs/01-foundation.md`. The Go code is in `backend/`.
+Milestone 01, `docs/specs/01-foundation.md`. The Go code is in `backend/`:
+so far the API with `/healthz`, and the setup program that creates the tables.
 
 ## Commands
 
@@ -66,6 +67,7 @@ Delivery
 - Never send real messages.
 
 Setup
+- Never edit a committed migration in `backend/migrations/`. Add a new one.
 - `docker compose up` works without a `.env` file.
 - `make test` needs only Make and Docker, and runs integration tests too.
 

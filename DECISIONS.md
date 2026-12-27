@@ -136,6 +136,7 @@ backend/
   internal/campaign   drafts and approval
   internal/delivery   queue, rate limit and retries
   internal/llm        Claude, the mock model and prompts
+  internal/testdb     an empty database for each integration test
   migrations/
 frontend/             Vue 3, TypeScript, Vite
 evals/                sample briefs and expected results
@@ -179,12 +180,17 @@ bought since". What "without buying" means is still open, see A-5 in `assumption
 - **Users** have a first name, last name, email, phone, city, signup date, and a yes/no consent for
   SMS and for email. Email and phone can be missing.
 - **Shopping events** have one row per cart addition or purchase, with the user, date and amount.
+- **Amounts** are exact decimals in lira, the only currency.
+- **The kind of event** is text, limited to `cart_add` and `purchase` by a check.
 
 **Alternatives**
 - **Summary columns on the user**, such as `last_cart_at`: simpler and faster to query, but each new
   kind of question needs a new column.
 - **A consent history table:** shows when consent changed, which audits need. Nothing in our
   requirements uses it, and sending only needs the current answer.
+- **Amounts in whole kuruş:** avoids decimals in Go, but "spent over 500" would have to become 50000
+  in every rule from Claude, which is easy to get wrong.
+- **A PostgreSQL enum for the kind:** as strict as the check, but harder to change later.
 
 **Cost:** Audience queries have to look through events, which needs a suitable index.
 
@@ -197,12 +203,13 @@ migrations, they could collide.
 
 **Decision:** `cmd/setup` runs the migrations, creates the fake data and exits. Docker Compose starts
 the other services only after it succeeds. Migrations are plain SQL files run by `goose` and built
-into the program.
+into the program. They only go forward: a mistake is fixed with a new migration.
 
 **Alternatives**
 - **The API does it at startup:** one program fewer, but the workers would have to wait for the API.
 - **`golang-migrate`:** very similar. Either would do.
 - **Our own runner:** no dependency, but it repeats solved work.
+- **Scripts that undo each migration:** more code to test that we would probably never use.
 
 **Cost:** A fourth program and one more dependency.
 
@@ -225,7 +232,9 @@ dates.
 **Date:** 2026-12-27
 
 **Decision:** `make test` starts a temporary PostgreSQL in Docker, runs every test in containers and
-removes everything afterwards. It never uses the application's database.
+removes it afterwards. It never uses the application's database. Each integration test gets its own
+empty database, and the test containers have no internet access. We use PostgreSQL 18, because 19 has
+only just had its first release and we need nothing new in it.
 
 **Alternatives**
 - **Testcontainers:** starts databases from inside the Go tests, but it needs access to Docker from
