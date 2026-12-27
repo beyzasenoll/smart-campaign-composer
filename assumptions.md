@@ -38,6 +38,11 @@ It could mean never, not in the last 30 days, or not since adding to the cart.
 - **Proposal:** every channel in the campaign that they have consented to, so one person can
   receive both an SMS and an email.
 
+### A-11: Does someone who agreed to a channel but has no contact detail for it count? (Open)
+A person can agree to SMS and still have no phone number. The fake data includes such people.
+- **Proposal:** no. The audience size counts only people we can reach on at least one channel, and
+  shows the number for each channel.
+
 ## Content
 
 ### A-7: How are 160 SMS characters counted? (Open)

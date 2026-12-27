@@ -15,7 +15,8 @@ Environment setup. There is no application code yet.
 The reasons and alternatives are in `DECISIONS.md`.
 
 - PostgreSQL holds the data, the message queue (our own table) and the shared rate limit.
-- The API, worker and mock provider are separate Go programs. Two workers run by default.
+- The API, worker and mock provider are separate Go programs. Two workers run by default. A one-time
+  setup program runs migrations and creates the fake data before they start.
 - Live updates use Server-Sent Events.
 - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
 - Backend packages are grouped by purpose: `segment`, `content`, `campaign`, `delivery` and `llm`.

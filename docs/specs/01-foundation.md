@@ -1,0 +1,77 @@
+# 01: Foundation
+
+Status: Approved
+
+## Goal
+
+Anyone can clone the repository, start everything with one command, and see in the browser that the
+application and its database of fake customers are ready.
+
+## Acceptance criteria
+
+Listed in the order we plan to build them.
+
+**Tests for the transcript export**
+- [ ] AC-1: `make test` checks the export script: a planted email address, username, account ID and
+  API key are all replaced, everything else stays the same, and a damaged transcript stops the export
+  with an error.
+
+**API**
+- [ ] AC-2: `GET /healthz` returns 200 while the API is running, even when the database is down.
+
+**Database and fake customers**
+- [ ] AC-3: Setup creates all tables in an empty database. Running it again changes nothing.
+- [ ] AC-4: When a migration fails, setup stops with an error that names the migration, and exits
+  with a non-zero code.
+- [ ] AC-5: On an empty database, setup creates exactly 5,000 users with shopping events. When users
+  already exist, it adds and changes nothing.
+- [ ] AC-6: Creating the data twice for the same day gives identical users and events. Creating it for
+  a later day gives the same users, with every date moved by the same number of days.
+- [ ] AC-7: The data includes at least one person for each of these cases:
+  - in Istanbul, added to the cart in the last 30 days, and: never bought, bought only before that,
+    or bought after it
+  - each of the four combinations of SMS and email consent
+  - no phone, no email, and consent to SMS without a phone
+  - a first name with "ş" or "ğ", and a first name of at least 20 characters
+- [ ] AC-8: Every email address ends in `example.com`, and no phone number is valid.
+
+**Readiness**
+- [ ] AC-9: `GET /readyz` returns 200 when the API can query the database. When it can't, it returns
+  503 within 2 seconds, and returns 200 again once the database is back, without restarting the API.
+- [ ] AC-10: When the API isn't ready, the reason is in its log. The response contains no connection
+  details.
+
+**Page**
+- [ ] AC-11: The page shows separately whether the API and the database are working. It tells "the API
+  can't be reached" apart from "the database is down", and updates within 10 seconds without a reload.
+
+**Everything together**
+- [ ] AC-12: In a fresh clone without a `.env` file, `docker compose up` starts the database, setup,
+  the API and the page, and the page shows that both are working.
+- [ ] AC-13: When setup fails, the API doesn't start.
+- [ ] AC-14: The page (port 3000) and the API (port 8080) can be reached only from this computer. The
+  database can't be reached from outside Docker.
+- [ ] AC-15: `.env.example` lists every setting the application reads, and changing a port in `.env`
+  works.
+- [ ] AC-16: `make test` needs only Make and Docker, runs the Go unit and integration tests, the page
+  tests and the export tests, and fails if any of them fails. Running it while the application is up
+  doesn't change the application's data.
+
+## Edge cases
+
+| Case | Covered by |
+|---|---|
+| Database down at start or while running | AC-2, AC-9, AC-11 |
+| Database accepts connections but doesn't answer | AC-9 |
+| `docker compose up` run a second time | AC-3, AC-5 |
+| Broken migration | AC-4, AC-13 |
+| Password appearing in a response | AC-10 |
+
+## Out of scope
+
+- Claude, audience rules, campaigns, the worker, the queue and the mock provider. The worker and
+  provider containers are added in the delivery milestone.
+- Whether people without contact details count in an audience (A-11), and what "without buying" means
+  (A-5). The data covers every meaning.
+- Delivery metrics.
+- Refreshing the dates in an existing database. Use `docker compose down -v`.
