@@ -176,7 +176,7 @@ libraries need a reason and the user's agreement.
 **Date:** 2026-12-27
 
 **Context:** Audience rules ask questions such as "added to the cart in the last 30 days and hasn't
-bought since". What "without buying" means is still open, see A-5 in `assumptions.md`.
+bought since". What "without buying" means is explained in A-5 in `assumptions.md`.
 
 **Decision:**
 - **Users** have a first name, last name, email, phone, city, signup date, and a yes/no consent for
@@ -359,3 +359,71 @@ runs in tests, on our own files.
   reach ports published on `127.0.0.1`, and with some network settings also ports that aren't
   published ([Docker: port publishing](https://docs.docker.com/engine/network/port-publishing/),
   [Docker 28 changes](https://www.docker.com/blog/docker-engine-28-hardening-container-networking-by-default/)).
+
+## D-15: The model fills in a small rule format, and our code builds the SQL
+
+**Date:** 2026-12-27
+
+**Context:** Claude has to describe an audience in a way we can check completely. SQL written by the
+model must never run.
+
+**Decision**
+- A rule is a flat list of conditions, each with a field, an operator and its values. All of them must
+  be true.
+
+  ```json
+  {"conditions": [
+    {"field": "city", "operator": "in", "cities": ["Istanbul"]},
+    {"field": "last_cart_add", "operator": "within_days", "days": 30},
+    {"field": "last_purchase", "operator": "not_since_last_cart_add"}
+  ]}
+  ```
+- One function turns JSON into a rule and rejects everything it doesn't know. Other packages can't
+  build a usable rule in another way, so an unchecked one can't reach the database by accident.
+- Each allowed pair of field and operator has one fixed piece of SQL, written by us. Values are only
+  passed as parameters.
+- The check for consent and contact details isn't part of the rule. The backend always adds it.
+- "Everyone", "we can't filter by this" and "no audience named" are separate answers next to the rule,
+  so an empty list never means everyone.
+
+**Alternatives**
+- **SQL from the model, checked by us:** more flexible, but checking SQL reliably is very hard.
+- **Nested groups with "and" and "or":** can express more briefs, but is harder to check and to explain
+  on the page. A city condition can list several cities, which covers the most common "or".
+- **A query builder library:** saves little with about ten fixed pieces of SQL, and adds a dependency.
+- **Showing an audience with a warning when a part can't be filtered:** more convenient, but easy to
+  overlook, and the message would reach too many people.
+
+**Cost**
+- A brief that needs "or" between different conditions can't be expressed.
+- The checks prove that a rule is safe, not that it is what the marketer meant. The page therefore
+  shows it in plain words, and Claude's rules need evals.
+
+## D-16: A mock model that recognizes key phrases, before the real Claude API
+
+**Date:** 2026-12-27
+
+**Decision**
+- This milestone builds the rule, the query and the page with a mock. The real API, its prompt, the
+  default model and the evals come right after.
+- The mock looks for English key phrases, cities and numbers, so a changed brief gives a changed
+  audience. It also knows the Turkish wording of the example brief, but no other Turkish.
+- The mock has to account for every word. If one is left that it doesn't know, it gives no rule and
+  names it. So it can never ignore part of a brief, which A-12 in `assumptions.md` forbids.
+- After an invalid answer, the model is asked once more and told the reason. After a second one, the
+  marketer sees an error. Both attempts together may take 30 seconds.
+- Tests that need bad or slow answers use their own fake model. No special words in a brief trigger
+  errors.
+
+**Alternatives**
+- **Claude first:** shows the hardest part earlier, but rule errors and prompt errors would be hard to
+  tell apart, and tests need the mock anyway.
+- **A list of unsupported topics, such as age:** accepts more wordings, but silently ignores everything
+  that isn't on the list. "Left-handed people in Istanbul" would give everyone in Istanbul.
+- **Fixed answers for a few briefs:** simpler, but any other brief would fail or get a wrong audience.
+- **No second attempt, or more than one:** without one, a single slip stops the marketer. With more,
+  the wait grows for little gain.
+
+**Cost:** The mock refuses some briefs that are fine, because it doesn't know a harmless word in them.
+It then names the word, and the page says that a mock is in use. Refusing too much is safer than
+messaging too many people.
