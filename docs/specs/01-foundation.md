@@ -68,11 +68,14 @@ Listed in the order we plan to build them.
 - [x] AC-14: The page (port 3000) and the API (port 8080) can be reached only from this computer. The
   database can't be reached from outside Docker.
   (checked on `127.0.0.1` and on the computer's network address)
-- [ ] AC-15: `.env.example` lists every setting the application reads, and changing a port in `.env`
+- [x] AC-15: `.env.example` lists every setting the application reads, and changing a port in `.env`
   works.
-- [ ] AC-16: `make test` needs only Make and Docker, runs the Go unit and integration tests, the page
+  (verified: `scripts/test_settings.py`. Changing both ports was checked in a clone.)
+- [x] AC-16: `make test` needs only Make and Docker, runs the Go unit and integration tests, the page
   tests and the export tests, and fails if any of them fails. Running it while the application is up
   doesn't change the application's data.
+  (checked without Go, Node and Python, beside the running application, and with one broken test in
+  each part)
 
 ## Edge cases
 

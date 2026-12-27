@@ -16,8 +16,8 @@ and the fake customers. The page is in `frontend/` and shows the system status.
 
 - `docker compose up --build` starts everything: the page on port 3000, the API on 8080. Without
   `--build`, code changes are ignored. `docker compose down -v` also deletes the data.
-- `make test` runs all tests in Docker. `make test-go`, `make test-page` and `make test-export` run one
-  part. The containers are defined in `compose.test.yaml`.
+- `make test` runs all tests in Docker, and every part even if another one fails. `make test-go`,
+  `make test-page` and `make test-export` run one part. The containers are defined in `compose.test.yaml`.
 - `npm run dev` in `frontend/` serves the page on port 3000 and passes requests on to an API on port
   8080.
 - `make export-sessions` copies redacted transcripts to `ai-sessions/`.
@@ -78,7 +78,8 @@ Logs
 Setup
 - Ports are open only on `127.0.0.1`. The database has none.
 - Never edit a committed migration in `backend/migrations/`. Add a new one.
-- `docker compose up` works without a `.env` file.
+- `docker compose up` works without a `.env` file. Every setting has a default in `compose.yaml` and is
+  listed in `.env.example`. A test compares the two.
 - `make test` needs only Make and Docker, and runs integration tests too.
 
 ## How we work

@@ -11,8 +11,10 @@ services:
     network_mode: none
     volumes:
       - ./scripts:/scripts:ro
+      - ./compose.yaml:/project/compose.yaml:ro
+      - ./.env.example:/project/.env.example:ro
     working_dir: /scripts
-    command: python -B -m unittest -v test_export_sessions
+    command: python -B -m unittest -v test_export_sessions test_settings
 
   go-tests:
     build:

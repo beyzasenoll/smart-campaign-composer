@@ -259,7 +259,8 @@ nobody. `docker compose down -v` starts again with fresh dates.
 
 **Decision:** `make test` starts a temporary PostgreSQL in Docker, runs every test in containers and
 removes it afterwards. It never uses the application's database. Each integration test gets its own
-empty database, and the test containers have no internet access. We use PostgreSQL 18, because 19 has
+empty database, and the test containers have no internet access. When one part fails, the others still
+run, so one run shows every failure. We use PostgreSQL 18, because 19 has
 only just had its first release and we need nothing new in it.
 
 **Alternatives**
