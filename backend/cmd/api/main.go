@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,7 +10,10 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
 )
 
 func main() {
@@ -19,13 +23,25 @@ func main() {
 	}
 }
 
+// run serves the API until it fails. It also starts while the database is down, because the pool
+// connects only when it's used.
 func run(getenv func(string) string) error {
+	config, err := database.ParseURL(getenv("DATABASE_URL"))
+	if err != nil {
+		return err
+	}
+	db, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		return database.SafeError(err)
+	}
+	defer db.Close()
+
 	ln, err := listen(getenv)
 	if err != nil {
 		return err
 	}
 	slog.Info("API started", "addr", ln.Addr().String())
-	return serve(ln)
+	return http.Serve(ln, api.NewHandler(db, slog.Default()))
 }
 
 // listen opens the address in API_ADDR. An empty address is an error, because Go would otherwise
@@ -40,9 +56,4 @@ func listen(getenv func(string) string) (net.Listener, error) {
 		return nil, fmt.Errorf("open API address: %w", err)
 	}
 	return ln, nil
-}
-
-// serve answers API requests until the listener is closed.
-func serve(ln net.Listener) error {
-	return http.Serve(ln, api.NewHandler())
 }

@@ -18,16 +18,15 @@ func env(databaseURL string) func(string) string {
 func TestRunErrors(t *testing.T) {
 	t.Parallel()
 
-	const password = "planted-password"
 	tests := []struct {
 		name        string
 		databaseURL string
 		wantErr     string
 	}{
 		{name: "URL not set", databaseURL: "", wantErr: "DATABASE_URL is not set"},
-		{name: "URL not valid", databaseURL: "postgres://app:" + password + "@localhost:port/app", wantErr: "DATABASE_URL"},
+		{name: "URL not valid", databaseURL: "postgres://planted-user:planted-password@planted-host:port/planted-db", wantErr: "DATABASE_URL is not a valid PostgreSQL URL"},
 		// Nothing listens on port 1.
-		{name: "database unreachable", databaseURL: "postgres://app:" + password + "@127.0.0.1:1/app", wantErr: "connect"},
+		{name: "database unreachable", databaseURL: "postgres://planted-user:planted-password@127.0.0.1:1/planted-db", wantErr: "connection refused"},
 	}
 
 	for _, tt := range tests {
@@ -41,8 +40,10 @@ func TestRunErrors(t *testing.T) {
 			if !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("error = %q, want it to contain %q", err, tt.wantErr)
 			}
-			if strings.Contains(err.Error(), password) {
-				t.Errorf("error contains the password: %q", err)
+			for _, secret := range []string{"planted", "127.0.0.1"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("error contains connection details (%s): %q", secret, err)
+				}
 			}
 		})
 	}

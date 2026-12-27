@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/seed"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/migrations"
 )
@@ -31,17 +31,17 @@ func main() {
 // run creates the tables in DATABASE_URL and fills them with fake customers. If another setup is
 // running, it waits for that one and then finds nothing left to do.
 func run(ctx context.Context, getenv func(string) string) error {
-	url := getenv("DATABASE_URL")
-	if url == "" {
-		return errors.New("DATABASE_URL is not set")
-	}
-	config, err := pgx.ParseConfig(url)
+	poolConfig, err := database.ParseURL(getenv("DATABASE_URL"))
 	if err != nil {
-		return fmt.Errorf("read DATABASE_URL: %w", err)
+		return err
 	}
+	return database.SafeError(prepare(ctx, poolConfig.ConnConfig))
+}
+
+func prepare(ctx context.Context, config *pgx.ConnConfig) error {
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
-		return fmt.Errorf("connect to the database: %w", err)
+		return err
 	}
 	defer conn.Close(ctx)
 

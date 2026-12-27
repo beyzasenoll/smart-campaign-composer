@@ -1,12 +1,28 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Nothing listens on port 1, so this database is always down.
+const downURL = "postgres://planted-user:planted-password@127.0.0.1:1/planted-db"
+
+// TestMain lets a test start this test program again as the real API.
+func TestMain(m *testing.M) {
+	if os.Getenv("RUN_AS_API") == "1" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // env returns a getenv function that only knows API_ADDR.
 func env(addr string) func(string) string {
@@ -18,25 +34,68 @@ func env(addr string) func(string) string {
 	}
 }
 
-func TestListenAndServe(t *testing.T) {
+func TestProgramStartsWhileDatabaseIsDown(t *testing.T) {
 	t.Parallel()
 
-	// Port 0 lets the system pick a free port.
-	ln, err := listen(env("127.0.0.1:0"))
+	program, err := os.Executable()
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatalf("find the test program: %v", err)
 	}
-	t.Cleanup(func() { ln.Close() })
-	go serve(ln)
+	// Stopping the program also ends the reads from its log below.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program)
+	// Port 0 lets the system pick a free port, which the program logs.
+	cmd.Env = append(os.Environ(), "RUN_AS_API=1", "API_ADDR=127.0.0.1:0", "DATABASE_URL="+downURL)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatalf("read the log: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the API: %v", err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+
+	log := bufio.NewScanner(stderr)
+	log.Scan()
+	_, addr, found := strings.Cut(log.Text(), "addr=")
+	if !found {
+		t.Fatalf("first log line = %q, want the address of the API", log.Text())
+	}
 
 	client := http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://" + ln.Addr().String() + "/healthz")
-	if err != nil {
-		t.Fatalf("GET /healthz: %v", err)
+	for path, want := range map[string]int{
+		"/healthz": http.StatusOK,
+		"/readyz":  http.StatusServiceUnavailable,
+	} {
+		resp, err := client.Get("http://" + addr + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("GET %s: status = %d, want %d", path, resp.StatusCode, want)
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+
+	log.Scan()
+	if !strings.Contains(log.Text(), "connection refused") {
+		t.Errorf("second log line = %q, want the reason", log.Text())
+	}
+	if strings.Contains(log.Text(), "planted") {
+		t.Errorf("log contains connection details: %q", log.Text())
+	}
+}
+
+func TestRunNeedsDatabaseURL(t *testing.T) {
+	t.Parallel()
+
+	err := run(env("127.0.0.1:0"))
+	if err == nil || err.Error() != "DATABASE_URL is not set" {
+		t.Errorf("error = %v, want DATABASE_URL is not set", err)
 	}
 }
 

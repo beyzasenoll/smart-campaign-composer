@@ -1,29 +1,34 @@
 package api_test
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
 )
 
-func TestHealthz(t *testing.T) {
+// Nothing listens on port 1, so this database is always down.
+const downURL = "postgres://planted-user:planted-password@127.0.0.1:1/planted-db"
+
+func TestHealthzWhileDatabaseIsDown(t *testing.T) {
 	t.Parallel()
 
-	rec := httptest.NewRecorder()
-	api.NewHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	handler, _ := newHandler(t, downURL)
+	checkResponse(t, get(handler, "/healthz"), http.StatusOK, `{"status":"ok"}`)
+}
 
-	if rec.Code != http.StatusOK {
-		t.Errorf("status = %d, want %d", rec.Code, http.StatusOK)
-	}
-	if got, want := rec.Header().Get("Content-Type"), "application/json"; got != want {
-		t.Errorf("Content-Type = %q, want %q", got, want)
-	}
-	if got, want := strings.TrimSpace(rec.Body.String()), `{"status":"ok"}`; got != want {
-		t.Errorf("body = %q, want %q", got, want)
-	}
+func TestReadyzWhileDatabaseIsDown(t *testing.T) {
+	t.Parallel()
+
+	handler, log := newHandler(t, downURL)
+	checkResponse(t, get(handler, "/readyz"), http.StatusServiceUnavailable, `{"status":"unavailable"}`)
+	checkLog(t, log, "connection refused")
 }
 
 func TestUnsupportedRequests(t *testing.T) {
@@ -36,6 +41,7 @@ func TestUnsupportedRequests(t *testing.T) {
 		want   int
 	}{
 		{name: "writing to healthz", method: http.MethodPost, path: "/healthz", want: http.StatusMethodNotAllowed},
+		{name: "writing to readyz", method: http.MethodPost, path: "/readyz", want: http.StatusMethodNotAllowed},
 		{name: "unknown address", method: http.MethodGet, path: "/unknown", want: http.StatusNotFound},
 	}
 
@@ -43,12 +49,66 @@ func TestUnsupportedRequests(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
+			handler, _ := newHandler(t, downURL)
 			rec := httptest.NewRecorder()
-			api.NewHandler().ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
+			handler.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
 
 			if rec.Code != tt.want {
 				t.Errorf("%s %s: status = %d, want %d", tt.method, tt.path, rec.Code, tt.want)
 			}
 		})
+	}
+}
+
+// newHandler returns the API's handler for a database, and its log.
+func newHandler(t *testing.T, databaseURL string) (http.Handler, *bytes.Buffer) {
+	t.Helper()
+	return newHandlerForPool(newPool(t, databaseURL))
+}
+
+func newHandlerForPool(db *pgxpool.Pool) (http.Handler, *bytes.Buffer) {
+	var log bytes.Buffer
+	return api.NewHandler(db, slog.New(slog.NewTextHandler(&log, nil))), &log
+}
+
+func newPool(t *testing.T, databaseURL string) *pgxpool.Pool {
+	t.Helper()
+	db, err := pgxpool.New(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatalf("create connection pool: %v", err)
+	}
+	t.Cleanup(db.Close)
+	return db
+}
+
+func get(handler http.Handler, path string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	return rec
+}
+
+func checkResponse(t *testing.T, rec *httptest.ResponseRecorder, wantStatus int, wantBody string) {
+	t.Helper()
+	if rec.Code != wantStatus {
+		t.Errorf("status = %d, want %d", rec.Code, wantStatus)
+	}
+	if got, want := rec.Header().Get("Content-Type"), "application/json"; got != want {
+		t.Errorf("Content-Type = %q, want %q", got, want)
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != wantBody {
+		t.Errorf("body = %q, want %q", got, wantBody)
+	}
+}
+
+// checkLog checks that the log gives the reason but no connection details.
+func checkLog(t *testing.T, log *bytes.Buffer, reason string) {
+	t.Helper()
+	if !strings.Contains(log.String(), reason) {
+		t.Errorf("log = %q, want it to contain %q", log, reason)
+	}
+	for _, secret := range []string{"planted", "127.0.0.1"} {
+		if strings.Contains(log.String(), secret) {
+			t.Errorf("log contains connection details (%s): %q", secret, log)
+		}
 	}
 }

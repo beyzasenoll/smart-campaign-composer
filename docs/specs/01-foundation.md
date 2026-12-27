@@ -17,9 +17,9 @@ Listed in the order we plan to build them.
   with an error. (verified: `scripts/test_export_sessions.py`)
 
 **API**
-- [ ] AC-2: `GET /healthz` returns 200 while the API is running, even when the database is down.
-  (built, not yet verified: the API has no database connection until AC-9, so test the "database is
-  down" part there)
+- [x] AC-2: `GET /healthz` returns 200 while the API is running, even when the database is down.
+  (verified: `TestHealthzWhileDatabaseIsDown`, `TestHealthzAnswersWhileReadyzWaits`,
+  `TestProgramStartsWhileDatabaseIsDown`)
 
 **Database and fake customers**
 - [x] AC-3: Setup creates all tables in an empty database. Running it again changes nothing.
@@ -46,10 +46,12 @@ Listed in the order we plan to build them.
   (verified: `TestGenerateSafeContactDetails`, `TestFillSavesContactDetails`)
 
 **Readiness**
-- [ ] AC-9: `GET /readyz` returns 200 when the API can query the database. When it can't, it returns
+- [x] AC-9: `GET /readyz` returns 200 when the API can query the database. When it can't, it returns
   503 within 2 seconds, and returns 200 again once the database is back, without restarting the API.
-- [ ] AC-10: When the API isn't ready, the reason is in its log. The response contains no connection
-  details.
+  (verified: `TestReadyzFollowsDatabase`)
+- [x] AC-10: When the API isn't ready, the reason is in its log. Neither the log nor the response
+  contains connection details: the password, user, database name or address.
+  (verified: `TestReadyzFollowsDatabase`, `TestReadyzWithWrongPassword`, `TestReason`)
 
 **Page**
 - [ ] AC-11: The page shows separately whether the API and the database are working. It tells "the API

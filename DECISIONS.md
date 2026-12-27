@@ -131,6 +131,7 @@ one mock provider. The provider is reached over HTTP, like a real one.
 backend/
   cmd/setup, cmd/api, cmd/worker, cmd/mockprovider
   internal/api        HTTP routes
+  internal/database   database settings and safe error messages
   internal/segment    audience rules: validation and query building
   internal/content    templates, variables and length limits
   internal/campaign   drafts and approval
@@ -268,3 +269,25 @@ only just had its first release and we need nothing new in it.
   or the audience queries.
 
 **Cost:** The first run is slow, because it downloads images.
+
+## D-12: Two health checks, and no connection details in logs
+
+**Date:** 2026-12-27
+
+**Decision**
+- `/healthz` only says that the API is running. `/readyz` also sends a tiny query to the database and
+  waits at most 1 second. The API starts while the database is down, and recovers by itself.
+- Every failed `/readyz` logs a short reason of our own, such as "connection refused" or a PostgreSQL
+  error code. The response only says "unavailable".
+- Neither the API nor setup logs the original text of a connection error. `pgx` puts the user,
+  database and address into it, and calls its own hiding of passwords "best effort".
+
+**Alternatives**
+- **One health check:** a database outage would look like a broken API, and restarting the API
+  wouldn't help.
+- **Logging a failure only when the status changes:** quieter, but the API would have to remember its
+  last status.
+- **A fake database in the tests:** simpler than our small proxy in front of a real PostgreSQL, but it
+  can't show that the connection pool recovers.
+
+**Cost:** The log doesn't say which address was tried. Whoever runs the API can see it in the settings.

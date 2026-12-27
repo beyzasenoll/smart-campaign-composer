@@ -3,12 +3,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -131,10 +133,13 @@ func TestRunAtTheSameTime(t *testing.T) {
 			url := testdb.New(t)
 			tt.prepare(t, url)
 
+			// A setup that never gets the lock must fail the test, not block it.
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
 			errs := make(chan error)
 			const setups = 4
 			for range setups {
-				go func() { errs <- run(t.Context(), env(url)) }()
+				go func() { errs <- run(ctx, env(url)) }()
 			}
 			for range setups {
 				if err := <-errs; err != nil {

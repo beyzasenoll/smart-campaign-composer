@@ -9,7 +9,7 @@ Stack: Go backend, Vue.js frontend, Claude API.
 ## Status
 
 Milestone 01, `docs/specs/01-foundation.md`. The Go code is in `backend/`:
-so far the API with `/healthz`, and the setup program that creates the tables
+so far the API with `/healthz` and `/readyz`, and the setup program that creates the tables
 and the fake customers.
 
 ## Commands
@@ -66,6 +66,10 @@ Delivery
 - If the connection drops after a send, the outcome is unknown, not failed. Retry with the same
   idempotency key, so the provider can recognize the repeat.
 - Never send real messages.
+
+Logs
+- Never log connection details (password, user, database name, address). Use `database.Reason` or
+  `database.SafeError` instead of the original error.
 
 Setup
 - Never edit a committed migration in `backend/migrations/`. Add a new one.
