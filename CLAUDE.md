@@ -70,6 +70,9 @@ Setup
 - Never commit or push unless the user asks for it in that moment. Show the diff first.
 - Small commits, each with passing tests.
 - Never rewrite history: no amend, rebase, squash or force push. Fix mistakes in a new commit.
+- After cloning, run `git config core.hooksPath .githooks`. The pre-commit hook blocks secrets,
+  `.env` files and the committer's personal data. If it blocks a commit, fix the cause; never
+  bypass it.
 - Never read `.env` or commit secrets.
 
 ## Done means
