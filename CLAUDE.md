@@ -8,11 +8,12 @@ Stack: Go backend, Vue.js frontend, Claude API.
 
 ## Status
 
-Milestone 01, `docs/specs/01-foundation.md`. There is no application code yet.
+Milestone 01, `docs/specs/01-foundation.md`. The Go code is in `backend/`.
 
 ## Commands
 
-- `make test` runs all tests in Docker. The containers are defined in `compose.test.yaml`.
+- `make test` runs all tests in Docker, and `make test-go` or `make test-export` runs one part. The
+  containers are defined in `compose.test.yaml`.
 - `make export-sessions` copies redacted transcripts to `ai-sessions/`.
 
 ## Architecture
@@ -24,7 +25,8 @@ The reasons and alternatives are in `DECISIONS.md`.
   setup program runs migrations and creates the fake data before they start.
 - Live updates use Server-Sent Events.
 - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
-- Backend packages are grouped by purpose: `segment`, `content`, `campaign`, `delivery` and `llm`.
+- Backend packages are grouped by purpose: `api`, `segment`, `content`, `campaign`, `delivery` and
+  `llm`.
 
 Not decided yet: the default Claude model. Open requirement questions are in `assumptions.md`. Don't
 assume an answer to either. Present the options and trade-offs, and let the user decide.

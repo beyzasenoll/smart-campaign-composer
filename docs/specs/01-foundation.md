@@ -18,6 +18,8 @@ Listed in the order we plan to build them.
 
 **API**
 - [ ] AC-2: `GET /healthz` returns 200 while the API is running, even when the database is down.
+  (built, not yet verified: the API has no database connection until AC-9, so test the "database is
+  down" part there)
 
 **Database and fake customers**
 - [ ] AC-3: Setup creates all tables in an empty database. Running it again changes nothing.

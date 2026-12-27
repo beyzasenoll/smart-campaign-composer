@@ -13,3 +13,15 @@ services:
       - ./scripts:/scripts:ro
     working_dir: /scripts
     command: python -B -m unittest -v test_export_sessions
+
+  go-tests:
+    image: golang:1.27.5 # not Alpine: the race detector needs a C compiler
+    network_mode: none
+    volumes:
+      - ./backend:/backend:ro
+      - go-build-cache:/root/.cache/go-build
+    working_dir: /backend
+    command: sh -c "go vet ./... && go test -race ./..."
+
+volumes:
+  go-build-cache:

@@ -130,6 +130,7 @@ one mock provider. The provider is reached over HTTP, like a real one.
 ```
 backend/
   cmd/setup, cmd/api, cmd/worker, cmd/mockprovider
+  internal/api        HTTP routes
   internal/segment    audience rules: validation and query building
   internal/content    templates, variables and length limits
   internal/campaign   drafts and approval
