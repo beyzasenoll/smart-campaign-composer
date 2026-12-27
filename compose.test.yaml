@@ -36,6 +36,18 @@ services:
     # -count=1: Go can't tell that a database changed, so it must not reuse old results.
     command: sh -c "go vet -tags=integration ./... && go test -race -count=1 -tags=integration ./..."
 
+  page-tests:
+    build:
+      context: frontend
+      dockerfile_inline: |
+        FROM node:24.24.0-alpine
+        WORKDIR /page
+        COPY package.json package-lock.json ./
+        RUN npm ci
+        COPY . .
+    network_mode: none
+    command: npm test
+
   database:
     image: postgres:18.7-alpine
     networks: [isolated]

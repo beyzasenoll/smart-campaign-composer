@@ -10,12 +10,14 @@ Stack: Go backend, Vue.js frontend, Claude API.
 
 Milestone 01, `docs/specs/01-foundation.md`. The Go code is in `backend/`:
 so far the API with `/healthz` and `/readyz`, and the setup program that creates the tables
-and the fake customers.
+and the fake customers. The page is in `frontend/` and shows the system status.
 
 ## Commands
 
-- `make test` runs all tests in Docker, and `make test-go` or `make test-export` runs one part. The
-  containers are defined in `compose.test.yaml`.
+- `make test` runs all tests in Docker. `make test-go`, `make test-page` and `make test-export` run one
+  part. The containers are defined in `compose.test.yaml`.
+- `npm run dev` in `frontend/` serves the page on port 3000 and passes requests on to an API on port
+  8080.
 - `make export-sessions` copies redacted transcripts to `ai-sessions/`.
 
 ## Architecture

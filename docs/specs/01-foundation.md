@@ -54,8 +54,10 @@ Listed in the order we plan to build them.
   (verified: `TestReadyzFollowsDatabase`, `TestReadyzWithWrongPassword`, `TestReason`)
 
 **Page**
-- [ ] AC-11: The page shows separately whether the API and the database are working. It tells "the API
+- [x] AC-11: The page shows separately whether the API and the database are working. It tells "the API
   can't be reached" apart from "the database is down", and updates within 10 seconds without a reload.
+  (verified: `frontend/src/status/SystemStatus.test.ts`, and once in Chrome with the real API and
+  database: every change showed within 8 seconds, without a reload)
 
 **Everything together**
 - [ ] AC-12: In a fresh clone without a `.env` file, `docker compose up` starts the database, setup,

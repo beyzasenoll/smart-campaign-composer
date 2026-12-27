@@ -291,3 +291,29 @@ only just had its first release and we need nothing new in it.
   can't show that the connection pool recovers.
 
 **Cost:** The log doesn't say which address was tried. Whoever runs the API can see it in the settings.
+
+## D-13: A small Vue page that asks for the status every 5 seconds
+
+**Date:** 2026-12-27
+
+**Decision**
+- Vue 3, TypeScript and Vite, tested with Vitest. Only Vue itself reaches the browser. No router,
+  state library, CSS framework or linter until something needs one.
+- The page asks `/readyz`, waits 5 seconds after each answer, and cancels a check after 3 seconds. A
+  change shows after about 8 seconds at most.
+- It checks the content of the answer as well as the status code, because a web server in front of
+  the API uses the same codes.
+- The browser only talks to the page's own address, and the page's web server passes requests on to
+  the API.
+
+**Alternatives**
+- **Server-Sent Events for the status:** they need more code, and can't report that the API itself is
+  down. We still use them for the drafts and the dashboard (D-4).
+- **The browser calls the API directly:** the API would need rules for requests from other sites
+  (CORS).
+- **Tests in a real browser with Playwright:** a large download for one page. Consider it again when
+  the campaign flow exists.
+- **TypeScript 7:** `vue-tsc` 3.4.5 crashes with it, so we use 6.0.3.
+
+**Cost:** `npm audit` reports a moderate problem in `glob`, which `@vue/test-utils` brings in. It only
+runs in tests, on our own files.
