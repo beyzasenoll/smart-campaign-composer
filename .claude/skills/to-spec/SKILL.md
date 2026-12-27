@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 Milestone: $ARGUMENTS
 
-1. Read `docs/requirements.md`, `assumptions.md`, `DECISIONS.md` (if it exists) and earlier specs in
+1. Read `docs/requirements.md`, `assumptions.md`, `DECISIONS.md` and earlier specs in
    `docs/specs/`.
 2. List what is unclear, contradictory or undecided for this milestone. Ask about each point and
    recommend an answer. Never fill a gap with a guess. **Stop here until the user has answered.**

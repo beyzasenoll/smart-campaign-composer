@@ -1,0 +1,168 @@
+# Decisions
+
+Important technical choices, what else we considered, and what each choice costs us.
+What unclear requirements mean is tracked in [assumptions.md](assumptions.md).
+
+These record the design we agreed on. Whether the code does what they say is proven by the
+acceptance criteria in `docs/specs/`.
+
+## D-1: PostgreSQL is the only data store
+
+**Date:** 2026-12-27
+
+**Context:** We need to store users, campaigns and messages, and let several workers write at the
+same time.
+
+**Decision:** Use PostgreSQL. Don't add a second data store unless a measured need appears.
+
+**Alternatives**
+- **SQLite:** simpler to run, but allows one writer at a time, which suits several workers poorly.
+- **MySQL:** would work, but offers no advantage for this project.
+
+**Cost:** One more container than SQLite would need.
+
+## D-2: The message queue is our own PostgreSQL table
+
+**Date:** 2026-12-27
+
+**Context:** Approving a campaign must queue its messages. If approval and queueing are two writes
+to two systems, one can fail: an approved campaign that never sends, or messages for a campaign
+nobody approved.
+
+**Decision:** Keep one row per message in a PostgreSQL table, and create the rows in the same
+transaction as the approval.
+- A unique rule on campaign, person and channel means approving twice adds nothing.
+- Workers claim rows with `FOR UPDATE SKIP LOCKED`, so two workers don't take the same one.
+- A claim expires, so another worker can pick up the message after a crash.
+- A `next_attempt_at` column holds delayed retries.
+
+**Alternatives**
+
+| Option | Strength | Why not here |
+|---|---|---|
+| River (Go library on PostgreSQL) | Retries and recovery are included | We need our own message table for status anyway, and the library would hide the logic this project depends on most |
+| Redis Streams | Fast, and good at shared rate limits | A second system to write to. Can lose recent writes in a crash, depending on its settings |
+| RabbitMQ | The best pure job queue: redelivers unfinished work automatically | A second system to write to, for a load PostgreSQL handles easily |
+| Kafka | Very high volume, and events can be replayed | Weak fit for single jobs with delayed retries, and the heaviest to run |
+
+Each separate broker would also need an outbox: a PostgreSQL table of messages plus a process that
+copies them over. We would then have the table and the broker.
+
+**Cost**
+- We write claiming and crash recovery ourselves, and they are easy to get subtly wrong. Integration
+  tests must stop a worker in the middle of a send and count what the provider received.
+- Workers poll, which adds a short delay before sending.
+- The queue shares the database's capacity with the rest of the application.
+
+**Limits:** No queue can guarantee exactly one delivery to an outside provider. That also depends on
+the provider recognizing repeated requests, see A-10 in `assumptions.md`.
+
+**Reconsider when:** load stays in the thousands of messages per second, or other services need to
+read the same messages. The table can then become the outbox for a broker. To keep that change small,
+all queue code stays in one package.
+
+## D-3: The shared rate limit is kept in PostgreSQL
+
+**Date:** 2026-12-27
+
+**Context:** Each channel may send 100 messages per second in total, however many workers run. A
+limit inside each worker process would multiply with every worker added.
+
+**Decision:** Keep one row per channel. Workers reserve the next free send time from it, 10 ms after
+the previous one, and wait for that time. When the provider answers HTTP 429, the row is paused until
+`Retry-After` ends, which stops every worker on that channel.
+
+**Alternatives**
+- **Redis:** the usual choice, and faster. Not worth another service at 200 messages per second.
+- **A fixed share for each worker:** no coordination needed, but wrong as soon as a worker starts,
+  stops or crashes.
+- **A single sending process:** simple, but it can't be scaled and stops all sending if it fails.
+
+**Cost**
+- All workers on a channel compete for one row. Reserving several send times at once would reduce
+  that if it becomes a problem.
+- Send times are spaced evenly, but network delays can still bunch requests up on arrival. The
+  provider's 429 answer is the safety net.
+
+## D-4: Live updates use Server-Sent Events
+
+**Date:** 2026-12-27
+
+**Context:** Two features are live: drafts appear while Claude writes them, and the dashboard shows
+delivery progress. In both, data flows only from the server to the browser.
+
+**Decision:** Use Server-Sent Events (SSE) for both. Dashboard updates are built from the message
+table, so a browser that reconnects gets the current state and never depends on events it missed.
+
+**Alternatives**
+- **WebSockets:** two-way, which we don't need, and we would handle reconnecting ourselves.
+- **Polling:** simplest, and good enough for the dashboard, but it can't show a draft as it's written.
+
+**Cost**
+- The browser's built-in `EventSource` only sends GET requests, so starting a generation needs a
+  separate request.
+- Any proxy in front of the API must not buffer these responses.
+
+## D-5: The API, worker and mock provider run as separate services
+
+**Date:** 2026-12-27
+
+**Context:** The rate limit and duplicate protection have to hold across several workers. That can
+only be shown with more than one worker process.
+
+**Decision:** Three Go programs in one module. `docker compose up` starts one API, two workers and
+one mock provider. The provider is reached over HTTP, like a real one.
+
+**Alternatives**
+- **API and worker in one process:** fewer containers, but restarting the API would interrupt
+  sending, and the shared limit would go untested in normal use.
+- **Mock provider as Go code inside the worker:** faster, but it can't produce real timeouts, lost
+  connections or HTTP 429 answers.
+
+**Cost:** More containers and configuration.
+
+## D-6: Backend packages are grouped by purpose
+
+**Date:** 2026-12-27
+
+**Decision:**
+
+```
+backend/
+  cmd/api, cmd/worker, cmd/mockprovider
+  internal/segment    audience rules: validation and query building
+  internal/content    templates, variables and length limits
+  internal/campaign   drafts and approval
+  internal/delivery   queue, rate limit and retries
+  internal/llm        Claude, the mock model and prompts
+  migrations/
+frontend/             Vue 3, TypeScript, Vite
+evals/                sample briefs and expected results
+```
+
+Folders are created when their first code is written, not in advance.
+
+**Alternatives:** Grouping by layer (`handlers`, `services`, `models`) is familiar from other
+languages, but one change then touches every folder, and Go packages end up depending on each other
+in circles.
+
+**Cost:** It isn't always obvious where code shared by two packages belongs. Decide case by case, and
+don't create a general `utils` package.
+
+## D-7: Go's standard HTTP server and pgx
+
+**Date:** 2026-12-27
+
+**Decision:** Use `net/http` for the API and `pgx` for PostgreSQL, with SQL written by hand. Other
+libraries need a reason and the user's agreement.
+
+**Alternatives**
+- **Gin or Echo:** more built in, but `net/http` already routes by method and path, and we have few
+  endpoints.
+- **`database/sql`:** works with any database, but we only use PostgreSQL and `pgx` supports more of
+  its features.
+- **An ORM:** hides the SQL, and the queue depends on exact locking behavior.
+- **`sqlc`:** generates typed Go code from SQL. A good option if handwritten queries become
+  repetitive, but the audience query is built at run time, which it doesn't suit.
+
+**Cost:** We write request parsing, error responses and row scanning ourselves.

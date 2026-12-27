@@ -10,9 +10,18 @@ Stack: Go backend, Vue.js frontend, Claude API.
 
 Environment setup. There is no application code yet.
 
-Not decided yet: database, queue, libraries and folder layout. Don't assume an answer. Present
-the options and trade-offs, and let the user decide. Open requirement questions are in
-`assumptions.md`.
+## Architecture
+
+The reasons and alternatives are in `DECISIONS.md`.
+
+- PostgreSQL holds the data, the message queue (our own table) and the shared rate limit.
+- The API, worker and mock provider are separate Go programs. Two workers run by default.
+- Live updates use Server-Sent Events.
+- The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
+- Backend packages are grouped by purpose: `segment`, `content`, `campaign`, `delivery` and `llm`.
+
+Not decided yet: the default Claude model. Open requirement questions are in `assumptions.md`. Don't
+assume an answer to either. Present the options and trade-offs, and let the user decide.
 
 ## Rules that must always hold
 
@@ -42,9 +51,10 @@ Approval
 Delivery
 - Check channel consent again immediately before sending. Approval-time consent is not enough.
 - Approving twice, retrying, or restarting a worker must not create duplicate messages.
-- The limit is 100 messages per second per channel, shared across all workers.
+- The limit is 100 requests per second per channel, shared across all workers. Retries count.
 - On HTTP 429, follow `Retry-After`, given as either seconds or an HTTP date.
-- If the connection drops after a send, the outcome is unknown. Never treat it as a plain failure.
+- If the connection drops after a send, the outcome is unknown, not failed. Retry with the same
+  idempotency key, so the provider can recognize the repeat.
 - Never send real messages.
 
 Setup

@@ -51,11 +51,11 @@ characters outside it, such as "ş" or "ğ". The requirement only says 160 chara
 
 ## Delivery
 
-### A-9: Do retries count toward 100 messages per second? (Open)
-- **Proposal:** yes. Every request to the provider counts, including retries.
+### A-9: Do retries count toward 100 messages per second? (Confirmed)
+- **Agreed:** yes. Every request to the provider counts, including retries.
 
-### A-10: What happens when a send has an unknown outcome? (Open)
+### A-10: What happens when a send has an unknown outcome? (Confirmed)
 If the connection drops after the provider accepts a message, we can't tell whether it was sent.
 Preventing duplicates then depends on the provider recognizing repeated requests.
-- **Proposal:** the mock provider supports idempotency keys, and we retry with the same key. The
+- **Agreed:** the mock provider supports idempotency keys, and we retry with the same key. The
   README states that a provider without them couldn't give this guarantee.
