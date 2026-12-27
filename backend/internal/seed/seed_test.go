@@ -62,6 +62,87 @@ func TestGenerateEventDates(t *testing.T) {
 	}
 }
 
+func TestGenerateSameDay(t *testing.T) {
+	t.Parallel()
+
+	istanbul := time.FixedZone("Istanbul", 3*60*60)
+	tests := []struct {
+		name string
+		at   time.Time
+	}{
+		{"same moment", today},
+		{"end of the day", today.Add(24*time.Hour - time.Nanosecond)},
+		{"already the next day in Istanbul", time.Date(2026, 3, 16, 1, 0, 0, 0, istanbul)},
+	}
+
+	wantUsers, wantEvents := seed.Generate(today)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			users, events := seed.Generate(tt.at)
+			checkSameData(t, users, wantUsers, events, wantEvents)
+		})
+	}
+}
+
+func TestGenerateLaterDay(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		days int
+	}{
+		{"next day", 1},
+		{"after the end of a month", 45},
+		{"after 29 February 2028", 800},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			wantUsers, wantEvents := seed.Generate(today)
+			for i := range wantUsers {
+				wantUsers[i].SignupDate = wantUsers[i].SignupDate.AddDate(0, 0, tt.days)
+			}
+			for i := range wantEvents {
+				wantEvents[i].OccurredAt = wantEvents[i].OccurredAt.AddDate(0, 0, tt.days)
+			}
+
+			users, events := seed.Generate(today.AddDate(0, 0, tt.days))
+			checkSameData(t, users, wantUsers, events, wantEvents)
+		})
+	}
+}
+
+// checkSameData reports only the first difference, because there are thousands of rows.
+func checkSameData(t *testing.T, users, wantUsers []seed.User, events, wantEvents []seed.Event) {
+	t.Helper()
+
+	if len(users) != len(wantUsers) || len(events) != len(wantEvents) {
+		t.Fatalf("%d users and %d events, want %d and %d", len(users), len(events), len(wantUsers), len(wantEvents))
+	}
+	for i, want := range wantUsers {
+		got := users[i]
+		sameDate := got.SignupDate.Equal(want.SignupDate)
+		got.SignupDate = want.SignupDate
+		if !sameDate || got != want {
+			t.Errorf("user %d:\n got %+v\nwant %+v", i, users[i], want)
+			break
+		}
+	}
+	for i, want := range wantEvents {
+		got := events[i]
+		sameTime := got.OccurredAt.Equal(want.OccurredAt)
+		got.OccurredAt = want.OccurredAt
+		if !sameTime || got != want {
+			t.Errorf("event %d:\n got %+v\nwant %+v", i, events[i], want)
+			break
+		}
+	}
+}
+
 // The example brief asks for people in Istanbul who added to the cart in the last 30 days without
 // buying. Every meaning of "without buying" must find enough people, and so must the opposite, or
 // a rule that forgets the condition would go unnoticed.

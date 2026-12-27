@@ -4,7 +4,9 @@ package seed_test
 
 import (
 	"database/sql"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -41,6 +43,35 @@ func TestFillSavesEverything(t *testing.T) {
 	}
 }
 
+func TestFillSameDayGivesSameRows(t *testing.T) {
+	t.Parallel()
+
+	first, second := connectWithTables(t), connectWithTables(t)
+	if _, err := seed.Fill(t.Context(), first, today); err != nil {
+		t.Fatalf("fill the first database: %v", err)
+	}
+	if _, err := seed.Fill(t.Context(), second, today.Add(18*time.Hour)); err != nil {
+		t.Fatalf("fill the second database: %v", err)
+	}
+
+	for _, query := range []string{
+		"SELECT u::text FROM users u ORDER BY u.id",
+		"SELECT e::text FROM shopping_events e ORDER BY e.id",
+	} {
+		got, want := queryTexts(t, second, query), queryTexts(t, first, query)
+		if len(want) == 0 || len(got) != len(want) {
+			t.Errorf("%s: %d and %d rows, want the same number and at least one", query, len(want), len(got))
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%s: row %d differs:\nfirst  %s\nsecond %s", query, i, want[i], got[i])
+				break
+			}
+		}
+	}
+}
+
 func TestFillLeavesExistingUsersAlone(t *testing.T) {
 	t.Parallel()
 
@@ -51,8 +82,8 @@ func TestFillLeavesExistingUsersAlone(t *testing.T) {
 		VALUES (1, 'Existing', 'Person', 'Istanbul', '2026-01-01', true, false)`); err != nil {
 		t.Fatalf("add a user: %v", err)
 	}
-	const userRow = "SELECT u::text FROM users u"
-	before := queryText(t, conn, userRow)
+	const userRows = "SELECT u::text FROM users u ORDER BY u.id"
+	before := queryTexts(t, conn, userRows)
 
 	created, err := seed.Fill(t.Context(), conn, today)
 	if err != nil {
@@ -62,8 +93,8 @@ func TestFillLeavesExistingUsersAlone(t *testing.T) {
 		t.Error("Fill reported that it saved data")
 	}
 	checkCounts(t, conn, 1, 0)
-	if after := queryText(t, conn, userRow); after != before {
-		t.Errorf("user changed:\n got %s\nwant %s", after, before)
+	if after := queryTexts(t, conn, userRows); !slices.Equal(after, before) {
+		t.Errorf("user changed:\n got %q\nwant %q", after, before)
 	}
 }
 
@@ -118,12 +149,17 @@ func checkCounts(t *testing.T, conn *pgx.Conn, wantUsers, wantEvents int) {
 	}
 }
 
-func queryText(t *testing.T, conn *pgx.Conn, query string) string {
+// queryTexts returns the rows of a query with one text column.
+func queryTexts(t *testing.T, conn *pgx.Conn, query string) []string {
 	t.Helper()
 
-	var text string
-	if err := conn.QueryRow(t.Context(), query).Scan(&text); err != nil {
+	rows, err := conn.Query(t.Context(), query)
+	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	return text
+	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read rows: %v", err)
+	}
+	return texts
 }

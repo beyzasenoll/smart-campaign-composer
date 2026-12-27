@@ -30,8 +30,9 @@ Listed in the order we plan to build them.
 - [x] AC-5: On an empty database, setup creates exactly 5,000 users and their shopping events. About
   10% of the users have no events. When users already exist, it adds and changes nothing.
   (verified: tests in `backend/internal/seed`, `TestRunAgainChangesNothing`)
-- [ ] AC-6: Creating the data twice for the same day gives identical users and events. Creating it for
+- [x] AC-6: Creating the data twice for the same day gives identical users and events. Creating it for
   a later day gives the same users, with every date moved by the same number of days.
+  (verified: `TestGenerateSameDay`, `TestGenerateLaterDay`, `TestFillSameDayGivesSameRows`)
 - [ ] AC-7: The data includes at least one person for each of these cases:
   - in Istanbul, added to the cart in the last 30 days, and: never bought, bought only before that,
     or bought after it
