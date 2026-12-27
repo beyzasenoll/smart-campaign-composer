@@ -1,0 +1,13 @@
+# Default gitleaks rules, plus two known false alarms in Claude Code transcripts.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Transcript metadata: a public API feature name and random per-turn IDs"
+condition = "AND"
+paths = ['''^ai-sessions/.*\.jsonl$''']
+regexTarget = "match"
+regexes = [
+  '''^oauth-2025-04-20","interleaved-thinking-2025-05-14"?$''',
+  '''^turnAttributionKey":"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"?$''',
+]

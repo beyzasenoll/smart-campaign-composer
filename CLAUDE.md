@@ -77,6 +77,8 @@ Setup
   `.env` files and the committer's personal data. If it blocks a commit, fix the cause; never
   bypass it.
 - Never read `.env` or commit secrets.
+- Run `make export-sessions` at the end of each milestone. It copies redacted transcripts to
+  `ai-sessions/`. Never edit those files by hand; update the session table in its README.
 
 ## Done means
 
