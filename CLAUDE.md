@@ -14,6 +14,8 @@ and the fake customers. The page is in `frontend/` and shows the system status.
 
 ## Commands
 
+- `docker compose up --build` starts everything: the page on port 3000, the API on 8080. Without
+  `--build`, code changes are ignored. `docker compose down -v` also deletes the data.
 - `make test` runs all tests in Docker. `make test-go`, `make test-page` and `make test-export` run one
   part. The containers are defined in `compose.test.yaml`.
 - `npm run dev` in `frontend/` serves the page on port 3000 and passes requests on to an API on port
@@ -74,6 +76,7 @@ Logs
   `database.SafeError` instead of the original error.
 
 Setup
+- Ports are open only on `127.0.0.1`. The database has none.
 - Never edit a committed migration in `backend/migrations/`. Add a new one.
 - `docker compose up` works without a `.env` file.
 - `make test` needs only Make and Docker, and runs integration tests too.

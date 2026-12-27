@@ -317,3 +317,28 @@ only just had its first release and we need nothing new in it.
 
 **Cost:** `npm audit` reports a moderate problem in `glob`, which `@vue/test-utils` brings in. It only
 runs in tests, on our own files.
+
+## D-14: How Docker Compose starts the application
+
+**Date:** 2026-12-27
+
+**Decision**
+- The database starts first, then setup, then the API, but only if setup succeeded.
+- nginx serves the page in its own container and passes requests on to the API. The page doesn't wait
+  for the API, so it can show that the API is missing.
+- nginx looks up the API's address on each request. With the usual configuration, it refuses to start
+  while the API isn't there.
+- All Go programs share one small image without Go. No program of ours runs as root, and neither does
+  nginx.
+- The database password is fixed in `compose.yaml`. The database has no open port and holds only fake
+  data.
+
+**Alternatives**
+- **The Go API serves the page:** one container fewer, but the page would disappear together with the
+  API.
+- **The password as a setting:** PostgreSQL uses it only when the volume is created, so a later change
+  would lock the API out.
+- **An automated test that starts everything:** slow, and it needs free ports. We checked by hand, and
+  can add it if we set up a CI pipeline.
+
+**Cost:** This setup is for one computer. A real deployment needs a secret password and HTTPS.

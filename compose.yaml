@@ -1,0 +1,47 @@
+# Starts the whole application: docker compose up
+name: campaign-composer
+
+services:
+  database:
+    image: postgres:18.7-alpine
+    # No ports: only the other containers can connect. That's why a fixed password is fine here.
+    environment:
+      POSTGRES_PASSWORD: local-only
+    volumes:
+      - database:/var/lib/postgresql
+    healthcheck:
+      # Over TCP, because the image runs a temporary server without TCP while it prepares itself.
+      test: pg_isready -h 127.0.0.1 -U postgres
+      interval: 1s
+      retries: 60
+
+  # Creates the tables and the fake customers, then exits.
+  setup:
+    build: backend
+    command: setup
+    environment:
+      DATABASE_URL: &database-url postgres://postgres:local-only@database:5432/postgres?sslmode=disable
+    depends_on:
+      database:
+        condition: service_healthy
+
+  api:
+    build: backend
+    command: api
+    environment:
+      API_ADDR: :8080
+      DATABASE_URL: *database-url
+    ports:
+      - 127.0.0.1:8080:8080 # only from this computer
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+  # Doesn't wait for the API, so that it can show when the API is missing.
+  page:
+    build: frontend
+    ports:
+      - 127.0.0.1:3000:8080 # only from this computer
+
+volumes:
+  database:

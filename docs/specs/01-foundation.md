@@ -60,11 +60,14 @@ Listed in the order we plan to build them.
   database: every change showed within 8 seconds, without a reload)
 
 **Everything together**
-- [ ] AC-12: In a fresh clone without a `.env` file, `docker compose up` starts the database, setup,
+- [x] AC-12: In a fresh clone without a `.env` file, `docker compose up` starts the database, setup,
   the API and the page, and the page shows that both are working.
-- [ ] AC-13: When setup fails, the API doesn't start.
-- [ ] AC-14: The page (port 3000) and the API (port 8080) can be reached only from this computer. The
+  (checked in a fresh clone, with the page open in Chrome)
+- [x] AC-13: When setup fails, the API doesn't start.
+  (checked with a conflicting table: setup failed, the API wasn't started, and the page said so)
+- [x] AC-14: The page (port 3000) and the API (port 8080) can be reached only from this computer. The
   database can't be reached from outside Docker.
+  (checked on `127.0.0.1` and on the computer's network address)
 - [ ] AC-15: `.env.example` lists every setting the application reads, and changing a port in `.env`
   works.
 - [ ] AC-16: `make test` needs only Make and Docker, runs the Go unit and integration tests, the page
