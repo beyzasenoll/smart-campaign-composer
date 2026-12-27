@@ -3,13 +3,33 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/testdb"
 )
+
+const (
+	firstMigration = "00001_users_and_shopping_events.sql"
+	duplicateTable = "42P07" // PostgreSQL error code
+)
+
+// TestMain lets a test start this test program again as the real setup program, because an exit code
+// can only be seen from another process.
+func TestMain(m *testing.M) {
+	if os.Getenv("RUN_AS_SETUP") == "1" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 func TestRunCreatesTables(t *testing.T) {
 	t.Parallel()
@@ -84,6 +104,107 @@ func TestRunAgainChangesNothing(t *testing.T) {
 	if got := texts(t, conn, migrations); !slices.Equal(got, migrationsBefore) {
 		t.Errorf("migration history changed:\n got %q\nwant %q", got, migrationsBefore)
 	}
+}
+
+func TestRunNamesFailedMigration(t *testing.T) {
+	t.Parallel()
+
+	url := testdb.New(t)
+	blockFirstMigration(t, testdb.Connect(t, url))
+
+	err := run(t.Context(), env(url))
+	if err == nil {
+		t.Fatal("run succeeded, want an error")
+	}
+	if !strings.Contains(err.Error(), firstMigration) {
+		t.Errorf("error = %q, want it to name %s", err, firstMigration)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		t.Fatalf("error = %q, want it to wrap the PostgreSQL error", err)
+	}
+	if pgErr.Code != duplicateTable {
+		t.Errorf("SQLSTATE = %s, want %s", pgErr.Code, duplicateTable)
+	}
+}
+
+func TestRunRecoversFromFailedMigration(t *testing.T) {
+	t.Parallel()
+
+	url := testdb.New(t)
+	conn := testdb.Connect(t, url)
+	blockFirstMigration(t, conn)
+
+	if err := run(t.Context(), env(url)); err == nil {
+		t.Fatal("run succeeded, want an error")
+	}
+	// The migration creates users before it reaches the table that fails.
+	if got, want := columns(t, conn), []string{"shopping_events.id integer optional"}; !slices.Equal(got, want) {
+		t.Errorf("columns after the failure:\n got %q\nwant %q", got, want)
+	}
+
+	if _, err := conn.Exec(t.Context(), "DROP TABLE shopping_events"); err != nil {
+		t.Fatalf("remove the conflicting table: %v", err)
+	}
+	if err := run(t.Context(), env(url)); err != nil {
+		t.Errorf("run after removing the cause: %v", err)
+	}
+}
+
+func TestExitCode(t *testing.T) {
+	t.Parallel()
+
+	t.Run("success", func(t *testing.T) {
+		t.Parallel()
+
+		if code, output := runProgram(t, testdb.New(t)); code != 0 {
+			t.Errorf("exit code = %d, want 0, output:\n%s", code, output)
+		}
+	})
+
+	t.Run("failed migration", func(t *testing.T) {
+		t.Parallel()
+
+		url := testdb.New(t)
+		blockFirstMigration(t, testdb.Connect(t, url))
+
+		code, output := runProgram(t, url)
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1", code)
+		}
+		for _, want := range []string{firstMigration, duplicateTable} {
+			if !strings.Contains(output, want) {
+				t.Errorf("output doesn't contain %s:\n%s", want, output)
+			}
+		}
+	})
+}
+
+// blockFirstMigration creates a table that the first migration also wants to create.
+func blockFirstMigration(t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	if _, err := conn.Exec(t.Context(), "CREATE TABLE shopping_events (id integer)"); err != nil {
+		t.Fatalf("create a conflicting table: %v", err)
+	}
+}
+
+// runProgram runs setup as a separate process and returns its exit code and output.
+func runProgram(t *testing.T, databaseURL string) (int, string) {
+	t.Helper()
+
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatalf("find the test program: %v", err)
+	}
+	cmd := exec.CommandContext(t.Context(), program)
+	cmd.Env = append(os.Environ(), "RUN_AS_SETUP=1", "DATABASE_URL="+databaseURL)
+	output, err := cmd.CombinedOutput()
+
+	var exitErr *exec.ExitError
+	if err != nil && !errors.As(err, &exitErr) {
+		t.Fatalf("start setup: %v", err)
+	}
+	return cmd.ProcessState.ExitCode(), string(output)
 }
 
 // columns describes every column of our own tables, in a fixed order.
