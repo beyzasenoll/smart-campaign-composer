@@ -1,0 +1,49 @@
+# Starts the whole application: docker compose up
+# Settings are read from .env if it exists. .env.example lists them with the same defaults.
+name: campaign-composer
+
+services:
+  database:
+    image: postgres:18.7-alpine
+    # No published port, so other machines can't connect. On Linux, this computer still can, with the
+    # fixed password below. That's fine for fake data. See D-14 in DECISIONS.md.
+    environment:
+      POSTGRES_PASSWORD: local-only
+    volumes:
+      - database:/var/lib/postgresql
+    healthcheck:
+      # Over TCP, because the image runs a temporary server without TCP while it prepares itself.
+      test: pg_isready -h 127.0.0.1 -U postgres
+      interval: 1s
+      retries: 60
+
+  # Creates the tables and the fake customers, then exits.
+  setup:
+    build: backend
+    command: setup
+    environment:
+      DATABASE_URL: &database-url postgres://postgres:local-only@database:5432/postgres?sslmode=disable
+    depends_on:
+      database:
+        condition: service_healthy
+
+  api:
+    build: backend
+    command: api
+    environment:
+      API_ADDR: :8080
+      DATABASE_URL: *database-url
+    ports:
+      - 127.0.0.1:${API_PORT:-8080}:8080 # only from this computer
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+  # Doesn't wait for the API, so that it can show when the API is missing.
+  page:
+    build: frontend
+    ports:
+      - 127.0.0.1:${PAGE_PORT:-3000}:8080 # only from this computer
+
+volumes:
+  database:

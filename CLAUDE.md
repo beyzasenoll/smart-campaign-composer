@@ -8,7 +8,19 @@ Stack: Go backend, Vue.js frontend, Claude API.
 
 ## Status
 
-Environment setup. There is no application code yet.
+Milestone 01, `docs/specs/01-foundation.md`. The Go code is in `backend/`:
+so far the API with `/healthz` and `/readyz`, and the setup program that creates the tables
+and the fake customers. The page is in `frontend/` and shows the system status.
+
+## Commands
+
+- `docker compose up --build` starts everything: the page on port 3000, the API on 8080. Without
+  `--build`, code changes are ignored. `docker compose down -v` also deletes the data.
+- `make test` runs all tests in Docker, and every part even if another one fails. `make test-go`,
+  `make test-page` and `make test-export` run one part. The containers are defined in `compose.test.yaml`.
+- `npm run dev` in `frontend/` serves the page on port 3000 and passes requests on to an API on port
+  8080.
+- `make export-sessions` copies redacted transcripts to `ai-sessions/`.
 
 ## Architecture
 
@@ -19,7 +31,9 @@ The reasons and alternatives are in `DECISIONS.md`.
   setup program runs migrations and creates the fake data before they start.
 - Live updates use Server-Sent Events.
 - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
-- Backend packages are grouped by purpose: `segment`, `content`, `campaign`, `delivery` and `llm`.
+- Backend packages are grouped by purpose. So far: `api`, `database` (address and safe error
+  messages), `seed` (fake customers) and `testdb` (test databases). Planned: `segment`, `content`,
+  `campaign`, `delivery` and `llm`.
 
 Not decided yet: the default Claude model. Open requirement questions are in `assumptions.md`. Don't
 assume an answer to either. Present the options and trade-offs, and let the user decide.
@@ -58,8 +72,15 @@ Delivery
   idempotency key, so the provider can recognize the repeat.
 - Never send real messages.
 
+Logs
+- Never log connection details (password, user, database name, address). Use `database.Reason` or
+  `database.SafeError` instead of the original error.
+
 Setup
-- `docker compose up` works without a `.env` file.
+- Publish ports only on `127.0.0.1`. The database publishes none.
+- Never edit a committed migration in `backend/migrations/`. Add a new one.
+- `docker compose up` works without a `.env` file. Every setting has a default in `compose.yaml` and is
+  listed in `.env.example`. A test compares the two.
 - `make test` needs only Make and Docker, and runs integration tests too.
 
 ## How we work

@@ -130,11 +130,15 @@ one mock provider. The provider is reached over HTTP, like a real one.
 ```
 backend/
   cmd/setup, cmd/api, cmd/worker, cmd/mockprovider
+  internal/api        HTTP routes
+  internal/database   database settings and safe error messages
   internal/segment    audience rules: validation and query building
   internal/content    templates, variables and length limits
   internal/campaign   drafts and approval
   internal/delivery   queue, rate limit and retries
   internal/llm        Claude, the mock model and prompts
+  internal/seed       fake customers and their shopping events
+  internal/testdb     an empty database for each integration test
   migrations/
 frontend/             Vue 3, TypeScript, Vite
 evals/                sample briefs and expected results
@@ -178,12 +182,17 @@ bought since". What "without buying" means is still open, see A-5 in `assumption
 - **Users** have a first name, last name, email, phone, city, signup date, and a yes/no consent for
   SMS and for email. Email and phone can be missing.
 - **Shopping events** have one row per cart addition or purchase, with the user, date and amount.
+- **Amounts** are exact decimals in lira, the only currency.
+- **The kind of event** is text, limited to `cart_add` and `purchase` by a check.
 
 **Alternatives**
 - **Summary columns on the user**, such as `last_cart_at`: simpler and faster to query, but each new
   kind of question needs a new column.
 - **A consent history table:** shows when consent changed, which audits need. Nothing in our
   requirements uses it, and sending only needs the current answer.
+- **Amounts in whole kuruş:** avoids decimals in Go, but "spent over 500" would have to become 50000
+  in every rule from Claude, which is easy to get wrong.
+- **A PostgreSQL enum for the kind:** as strict as the check, but harder to change later.
 
 **Cost:** Audience queries have to look through events, which needs a suitable index.
 
@@ -196,12 +205,18 @@ migrations, they could collide.
 
 **Decision:** `cmd/setup` runs the migrations, creates the fake data and exits. Docker Compose starts
 the other services only after it succeeds. Migrations are plain SQL files run by `goose` and built
-into the program.
+into the program. They only go forward: a mistake is fixed with a new migration. A PostgreSQL
+advisory lock lets only one setup work at a time. A second one waits, then finds nothing left to do.
 
 **Alternatives**
 - **The API does it at startup:** one program fewer, but the workers would have to wait for the API.
 - **`golang-migrate`:** very similar. Either would do.
 - **Our own runner:** no dependency, but it repeats solved work.
+- **No lock:** Docker Compose starts one setup, but a second one started by hand would fail with a
+  "duplicate key" error. The data would stay correct. Checking for users inside the transaction
+  doesn't help, because it can't see what another transaction hasn't committed.
+- **`goose`'s own lock:** covers the migrations, but not the fake data.
+- **Scripts that undo each migration:** more code to test that we would probably never use.
 
 **Cost:** A fourth program and one more dependency.
 
@@ -213,18 +228,40 @@ into the program.
 
 **Decision:** Go code creates 5,000 users from a fixed random seed. The people are the same every
 time, and event dates are counted back from the day the data is created.
+- The day is the date in UTC, and the last events are from the day before. The result doesn't depend
+  on the computer's time zone, and nothing is in the future.
+- About 10% of the users have no events, because audience rules must handle such people too.
+- Fixed shares of people left a cart recently, or bought soon after filling one. This way the example
+  brief always finds enough people on fresh data, and a rule that forgets "without buying" gives a
+  clearly different number.
+- Emails look like `customer-0001@example.com`, because `example.com` is reserved for examples. Phone
+  numbers are `+90000` and seven digits, because no Turkish number starts with a zero after the
+  country code. A Go version of Google's phone number library rejects them as invalid.
+- 5% have no email and 5% have no phone, independent of their consent.
+- Everything is saved in one transaction with PostgreSQL's `COPY`. If half of it could be saved, the
+  next run would see users and take the job for finished.
 
-**Alternatives:** A SQL file is easy to read, but its dates go stale.
+**Alternatives**
+- **A SQL file:** easy to read, but its dates go stale.
+- **Individual or batched inserts:** about 5.6 and 1.2 seconds, against 0.5 for `COPY`. Tests create
+  this data many times.
+- **Phone numbers with 555, as in films:** not safe in Turkey, where they count as valid mobile
+  numbers.
+- **Moving the dates on every start:** the data would never age, but setup would then change existing
+  data.
 
-**Cost:** Data in an existing database still ages. `docker compose down -v` starts again with fresh
-dates.
+**Cost:** Data in an existing database still ages, and after about a month the example brief finds
+nobody. `docker compose down -v` starts again with fresh dates.
 
 ## D-11: Tests run in Docker with their own database
 
 **Date:** 2026-12-27
 
 **Decision:** `make test` starts a temporary PostgreSQL in Docker, runs every test in containers and
-removes everything afterwards. It never uses the application's database.
+removes it afterwards. It never uses the application's database. Each integration test gets its own
+empty database, and the test containers have no internet access. When one part fails, the others still
+run, so one run shows every failure. We use PostgreSQL 18, because 19 has
+only just had its first release and we need nothing new in it.
 
 **Alternatives**
 - **Testcontainers:** starts databases from inside the Go tests, but it needs access to Docker from
@@ -233,3 +270,92 @@ removes everything afterwards. It never uses the application's database.
   or the audience queries.
 
 **Cost:** The first run is slow, because it downloads images.
+
+## D-12: Two health checks, and no connection details in logs
+
+**Date:** 2026-12-27
+
+**Decision**
+- `/healthz` only says that the API is running. `/readyz` also sends a tiny query to the database and
+  waits at most 1 second. The API starts while the database is down, and recovers by itself.
+- An attempt to connect takes at most 2 seconds. By default, `pgxpool` waits up to 2 minutes, and
+  hanging attempts kept `/readyz` at 503 long after the database was back.
+- Every failed `/readyz` logs a short reason of our own, such as "connection refused" or a PostgreSQL
+  error code. The response only says "unavailable". If the client cancels the request, nothing is
+  logged, because that says nothing about the database.
+- Neither the API nor setup logs the original text of a connection error. `pgx` puts the user,
+  database and address into it, and calls its own hiding of passwords "best effort".
+
+**Alternatives**
+- **One health check:** a database outage would look like a broken API, and restarting the API
+  wouldn't help.
+- **Logging a failure only when the status changes:** quieter, but the API would have to remember its
+  last status.
+- **A fake database in the tests:** simpler than our small proxy in front of a real PostgreSQL, but it
+  can't show that the connection pool recovers.
+
+**Cost**
+- The log doesn't say which address was tried. Whoever runs the API can see it in the settings.
+- If the network fails silently while every connection in the pool is in use, `/readyz` recovers about
+  15 seconds after the database is back (measured). `pgx` waits that long before it gives up a broken
+  connection, and has no setting for it. A database that stops normally closes its connections, so
+  recovery is immediate.
+
+## D-13: A small Vue page that asks for the status every 5 seconds
+
+**Date:** 2026-12-27
+
+**Decision**
+- Vue 3, TypeScript and Vite, tested with Vitest. Only Vue itself reaches the browser. No router,
+  state library, CSS framework or linter until something needs one.
+- The page asks `/readyz`, waits 5 seconds after each answer, and cancels a check after 3 seconds. A
+  change shows after about 8 seconds at most.
+- It checks the content of the answer as well as the status code, because a web server in front of
+  the API uses the same codes.
+- The browser only talks to the page's own address, and the page's web server passes requests on to
+  the API.
+
+**Alternatives**
+- **Server-Sent Events for the status:** they need more code, and can't report that the API itself is
+  down. We still use them for the drafts and the dashboard (D-4).
+- **The browser calls the API directly:** the API would need rules for requests from other sites
+  (CORS).
+- **Tests in a real browser with Playwright:** a large download for one page. Consider it again when
+  the campaign flow exists.
+- **TypeScript 7:** `vue-tsc` 3.4.5 crashes with it, so we use 6.0.3.
+
+**Cost:** `npm audit` reports a moderate problem in `glob`, which `@vue/test-utils` brings in. It only
+runs in tests, on our own files.
+
+## D-14: How Docker Compose starts the application
+
+**Date:** 2026-12-27
+
+**Decision**
+- The database starts first, then setup, then the API, but only if setup succeeded.
+- nginx serves the page in its own container and passes requests on to the API. The page doesn't wait
+  for the API, so it can show that the API is missing.
+- nginx looks up the API's address on each request. With the usual configuration, it refuses to start
+  while the API isn't there.
+- All Go programs share one small image without Go. No program of ours runs as root, and neither does
+  nginx.
+- The database password is fixed in `compose.yaml`. The database has no published port and holds only
+  fake data.
+
+**Alternatives**
+- **The Go API serves the page:** one container fewer, but the page would disappear together with the
+  API.
+- **The password as a setting:** PostgreSQL uses it only when the volume is created, so a later change
+  would lock the API out.
+- **An automated test that starts everything:** slow, and it needs free ports. We checked by hand, and
+  can add it if we set up a CI pipeline.
+
+**Cost**
+- This setup is for one computer. A real deployment needs a secret password and HTTPS.
+- On Linux, programs on the same computer can connect to the database at its container address, with
+  the password from `compose.yaml`. Docker allows this even without a published port. On a Mac, that
+  address can't be reached from outside Docker's virtual machine.
+- On Linux, use Docker 28 or newer. In older versions, other machines on the same local network can
+  reach ports published on `127.0.0.1`, and with some network settings also ports that aren't
+  published ([Docker: port publishing](https://docs.docker.com/engine/network/port-publishing/),
+  [Docker 28 changes](https://www.docker.com/blog/docker-engine-28-hardening-container-networking-by-default/)).

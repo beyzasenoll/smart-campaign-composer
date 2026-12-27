@@ -2,10 +2,14 @@
 [extend]
 useDefault = true
 
-[[allowlists]]
+# Tied to one rule on purpose: with a general allowlist, "gitleaks dir" skips the matching files.
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
 description = "Transcript metadata: a public API feature name and random per-turn IDs"
 condition = "AND"
-paths = ['''^ai-sessions/.*\.jsonl$''']
+paths = ['''^ai-sessions/.*\.jsonl(\.record)?$''']
 regexTarget = "match"
 regexes = [
   '''^oauth-2025-04-20","interleaved-thinking-2025-05-14"?$''',
