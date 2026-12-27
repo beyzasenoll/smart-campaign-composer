@@ -9,12 +9,17 @@ import (
 	"io"
 	"net"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// ParseURL reads the value of DATABASE_URL.
+// connectTimeout limits one attempt to connect. Without it, pgxpool waits up to two minutes, and
+// attempts that hang fill the pool even after the database is back.
+const connectTimeout = 2 * time.Second
+
+// ParseURL reads the value of DATABASE_URL. A connect_timeout in the URL replaces the default.
 func ParseURL(url string) (*pgxpool.Config, error) {
 	if url == "" {
 		return nil, errors.New("DATABASE_URL is not set")
@@ -22,6 +27,9 @@ func ParseURL(url string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(url)
 	if err != nil {
 		return nil, errors.New("DATABASE_URL is not a valid PostgreSQL URL")
+	}
+	if config.ConnConfig.ConnectTimeout == 0 {
+		config.ConnConfig.ConnectTimeout = connectTimeout
 	}
 	return config, nil
 }

@@ -16,7 +16,8 @@ type Proxy struct {
 	mu       sync.Mutex
 	listener net.Listener // nil while refusing connections
 	conns    []net.Conn
-	thawed   chan struct{} // closed unless the proxy is frozen
+	thawed   chan struct{}   // closed unless the proxy is frozen
+	frozen   []chan struct{} // what Thaw has to close
 }
 
 // NewProxy starts a proxy that passes everything through. It returns the proxy and the URL to use
@@ -64,17 +65,26 @@ func (p *Proxy) Freeze() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.thawed = make(chan struct{})
+	p.frozen = append(p.frozen, p.thawed)
 }
 
 // Thaw ends Freeze and passes on everything that was held back.
 func (p *Proxy) Thaw() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	select {
-	case <-p.thawed:
-	default:
-		close(p.thawed)
+	for _, thawed := range p.frozen {
+		close(thawed)
 	}
+	p.frozen = nil
+}
+
+// ThawNew ends Freeze only for what is sent from now on. Connections that were waiting for an answer
+// never get one, like after a network failure.
+func (p *Proxy) ThawNew() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.thawed = make(chan struct{})
+	close(p.thawed)
 }
 
 func (p *Proxy) listen() {

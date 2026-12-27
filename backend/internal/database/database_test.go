@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -38,6 +39,32 @@ func TestParseURL(t *testing.T) {
 			_, err := database.ParseURL(tt.url)
 			if err == nil || err.Error() != tt.want {
 				t.Errorf("error = %v, want %s", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseURLConnectTimeout(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		url  string
+		want time.Duration
+	}{
+		{"default", "postgres://app:secret@localhost:5432/app", 2 * time.Second},
+		{"from the URL", "postgres://app:secret@localhost:5432/app?connect_timeout=7", 7 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			config, err := database.ParseURL(tt.url)
+			if err != nil {
+				t.Fatalf("ParseURL: %v", err)
+			}
+			if got := config.ConnConfig.ConnectTimeout; got != tt.want {
+				t.Errorf("connect timeout = %s, want %s", got, tt.want)
 			}
 		})
 	}

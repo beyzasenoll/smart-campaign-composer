@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
 )
 
 // Nothing listens on port 1, so this database is always down.
@@ -73,7 +74,11 @@ func newHandlerForPool(db *pgxpool.Pool) (http.Handler, *bytes.Buffer) {
 
 func newPool(t *testing.T, databaseURL string) *pgxpool.Pool {
 	t.Helper()
-	db, err := pgxpool.New(t.Context(), databaseURL)
+	config, err := database.ParseURL(databaseURL) // as in the real program
+	if err != nil {
+		t.Fatalf("parse database URL: %v", err)
+	}
+	db, err := pgxpool.NewWithConfig(t.Context(), config)
 	if err != nil {
 		t.Fatalf("create connection pool: %v", err)
 	}

@@ -57,6 +57,33 @@ func TestReadyzFollowsDatabase(t *testing.T) {
 	}
 }
 
+// After a network failure, the old connections may never get an answer. Attempts to connect that hang
+// must not keep the pool full after the database is back.
+func TestReadyzRecoversFromHangingConnections(t *testing.T) {
+	t.Parallel()
+
+	proxy, databaseURL := testdb.NewProxy(t, testdb.New(t))
+	handler, _ := newHandler(t, databaseURL)
+	t.Cleanup(proxy.Thaw) // before the pool closes, which waits for the connections to end
+	checkResponse(t, get(handler, "/readyz"), http.StatusOK, `{"status":"ok"}`)
+
+	proxy.Freeze()
+	var checks sync.WaitGroup
+	for range 20 {
+		checks.Go(func() { get(handler, "/readyz") })
+	}
+	checks.Wait()
+	proxy.ThawNew()
+
+	const limit = 5 * time.Second
+	for start := time.Now(); get(handler, "/readyz").Code != http.StatusOK; {
+		if time.Since(start) > limit {
+			t.Fatalf("/readyz still fails %s after the database came back", limit)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func TestReadyzWithWrongPassword(t *testing.T) {
 	t.Parallel()
 
