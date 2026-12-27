@@ -36,7 +36,11 @@ func handleReadyz(db *pgxpool.Pool, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
 		defer cancel()
-		if err := db.Ping(ctx); err != nil {
+		err := db.Ping(ctx)
+		if r.Context().Err() != nil {
+			return // The client is gone, so the result says nothing about the database.
+		}
+		if err != nil {
 			logger.Error("database is not available", "reason", database.Reason(err))
 			writeStatus(w, http.StatusServiceUnavailable, "unavailable")
 			return

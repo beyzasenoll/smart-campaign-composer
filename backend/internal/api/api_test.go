@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,20 @@ func TestReadyzWhileDatabaseIsDown(t *testing.T) {
 	handler, log := newHandler(t, downURL)
 	checkResponse(t, get(handler, "/readyz"), http.StatusServiceUnavailable, `{"status":"unavailable"}`)
 	checkLog(t, log, "connection refused")
+}
+
+// A browser that leaves the page cancels its request. That says nothing about the database.
+func TestReadyzCanceledByClient(t *testing.T) {
+	t.Parallel()
+
+	handler, log := newHandler(t, downURL)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/readyz", nil))
+
+	if log.Len() > 0 {
+		t.Errorf("log = %q, want nothing", log)
+	}
 }
 
 func TestUnsupportedRequests(t *testing.T) {
