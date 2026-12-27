@@ -278,8 +278,11 @@ only just had its first release and we need nothing new in it.
 **Decision**
 - `/healthz` only says that the API is running. `/readyz` also sends a tiny query to the database and
   waits at most 1 second. The API starts while the database is down, and recovers by itself.
+- An attempt to connect takes at most 2 seconds. By default, `pgxpool` waits up to 2 minutes, and
+  hanging attempts kept `/readyz` at 503 long after the database was back.
 - Every failed `/readyz` logs a short reason of our own, such as "connection refused" or a PostgreSQL
-  error code. The response only says "unavailable".
+  error code. The response only says "unavailable". If the client cancels the request, nothing is
+  logged, because that says nothing about the database.
 - Neither the API nor setup logs the original text of a connection error. `pgx` puts the user,
   database and address into it, and calls its own hiding of passwords "best effort".
 
@@ -291,7 +294,12 @@ only just had its first release and we need nothing new in it.
 - **A fake database in the tests:** simpler than our small proxy in front of a real PostgreSQL, but it
   can't show that the connection pool recovers.
 
-**Cost:** The log doesn't say which address was tried. Whoever runs the API can see it in the settings.
+**Cost**
+- The log doesn't say which address was tried. Whoever runs the API can see it in the settings.
+- If the network fails silently while every connection in the pool is in use, `/readyz` recovers about
+  15 seconds after the database is back (measured). `pgx` waits that long before it gives up a broken
+  connection, and has no setting for it. A database that stops normally closes its connections, so
+  recovery is immediate.
 
 ## D-13: A small Vue page that asks for the status every 5 seconds
 
@@ -331,8 +339,8 @@ runs in tests, on our own files.
   while the API isn't there.
 - All Go programs share one small image without Go. No program of ours runs as root, and neither does
   nginx.
-- The database password is fixed in `compose.yaml`. The database has no open port and holds only fake
-  data.
+- The database password is fixed in `compose.yaml`. The database has no published port and holds only
+  fake data.
 
 **Alternatives**
 - **The Go API serves the page:** one container fewer, but the page would disappear together with the
@@ -342,4 +350,12 @@ runs in tests, on our own files.
 - **An automated test that starts everything:** slow, and it needs free ports. We checked by hand, and
   can add it if we set up a CI pipeline.
 
-**Cost:** This setup is for one computer. A real deployment needs a secret password and HTTPS.
+**Cost**
+- This setup is for one computer. A real deployment needs a secret password and HTTPS.
+- On Linux, programs on the same computer can connect to the database at its container address, with
+  the password from `compose.yaml`. Docker allows this even without a published port. On a Mac, that
+  address can't be reached from outside Docker's virtual machine.
+- On Linux, use Docker 28 or newer. In older versions, other machines on the same local network can
+  reach ports published on `127.0.0.1`, and with some network settings also ports that aren't
+  published ([Docker: port publishing](https://docs.docker.com/engine/network/port-publishing/),
+  [Docker 28 changes](https://www.docker.com/blog/docker-engine-28-hardening-container-networking-by-default/)).

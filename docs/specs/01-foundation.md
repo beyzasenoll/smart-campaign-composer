@@ -29,7 +29,8 @@ Listed in the order we plan to build them.
   (verified: `TestRunNamesFailedMigration`, `TestRunRecoversFromFailedMigration`, `TestExitCode`)
 - [x] AC-5: On an empty database, setup creates exactly 5,000 users and their shopping events. About
   10% of the users have no events. When users already exist, it adds and changes nothing.
-  (verified: tests in `backend/internal/seed`, `TestRunAgainChangesNothing`)
+  (verified: tests in `backend/internal/seed`, such as `TestFillSavesEverything`, which compares every
+  saved value, and `TestRunAgainChangesNothing`)
 - [x] AC-6: Creating the data twice for the same day gives identical users and events. Creating it for
   a later day gives the same users, with every date moved by the same number of days.
   (verified: `TestGenerateSameDay`, `TestGenerateLaterDay`, `TestFillSameDayGivesSameRows`)
@@ -41,14 +42,14 @@ Listed in the order we plan to build them.
   - a first name with "ş" or "ğ", and a first name of at least 20 characters
 
   (verified: `TestGenerateSuitsExampleCampaign`, `TestGenerateSpecialCases`,
-  `TestFillSavesContactDetails`)
+  `TestFillSavesEverything`, `TestFillSavesContactDetails`)
 - [x] AC-8: Every email address ends in `example.com`, and no phone number is valid.
   (verified: `TestGenerateSafeContactDetails`, `TestFillSavesContactDetails`)
 
 **Readiness**
 - [x] AC-9: `GET /readyz` returns 200 when the API can query the database. When it can't, it returns
   503 within 2 seconds, and returns 200 again once the database is back, without restarting the API.
-  (verified: `TestReadyzFollowsDatabase`)
+  (verified: `TestReadyzFollowsDatabase`, `TestReadyzRecoversFromHangingConnections`)
 - [x] AC-10: When the API isn't ready, the reason is in its log. Neither the log nor the response
   contains connection details: the password, user, database name or address.
   (verified: `TestReadyzFollowsDatabase`, `TestReadyzWithWrongPassword`, `TestReason`)
@@ -66,8 +67,10 @@ Listed in the order we plan to build them.
 - [x] AC-13: When setup fails, the API doesn't start.
   (checked with a conflicting table: setup failed, the API wasn't started, and the page said so)
 - [x] AC-14: The page (port 3000) and the API (port 8080) can be reached only from this computer. The
-  database can't be reached from outside Docker.
-  (checked on `127.0.0.1` and on the computer's network address)
+  database has no published port, and other machines can't reach it.
+  (checked on a Mac with Docker 28: the ports in `docker compose config`, and connections to
+  `127.0.0.1` and to the computer's network address. Not tried from a second machine. `DECISIONS.md`
+  D-14 describes the limits on Linux.)
 - [x] AC-15: `.env.example` lists every setting the application reads, and changing a port in `.env`
   works.
   (verified: `scripts/test_settings.py`. Changing both ports was checked in a clone.)
@@ -83,6 +86,7 @@ Listed in the order we plan to build them.
 |---|---|
 | Database down at start or while running | AC-2, AC-9, AC-11 |
 | Database accepts connections but doesn't answer | AC-9 |
+| Old connections never get an answer after a network failure | AC-9 |
 | `docker compose up` run a second time | AC-3, AC-5 |
 | Two setups at the same time | AC-3, AC-5 (`TestRunAtTheSameTime`) |
 | Broken migration | AC-4, AC-13 |

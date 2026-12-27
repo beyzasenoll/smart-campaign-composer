@@ -5,7 +5,8 @@ name: campaign-composer
 services:
   database:
     image: postgres:18.7-alpine
-    # No ports: only the other containers can connect. That's why a fixed password is fine here.
+    # No published port, so other machines can't connect. On Linux, this computer still can, with the
+    # fixed password below. That's fine for fake data. See D-14 in DECISIONS.md.
     environment:
       POSTGRES_PASSWORD: local-only
     volumes:
