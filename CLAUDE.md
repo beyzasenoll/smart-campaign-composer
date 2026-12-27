@@ -9,7 +9,8 @@ Stack: Go backend, Vue.js frontend, Claude API.
 ## Status
 
 Milestone 01, `docs/specs/01-foundation.md`. The Go code is in `backend/`:
-so far the API with `/healthz`, and the setup program that creates the tables.
+so far the API with `/healthz`, and the setup program that creates the tables
+and the fake customers.
 
 ## Commands
 

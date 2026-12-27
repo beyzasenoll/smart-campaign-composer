@@ -68,6 +68,9 @@ func TestRunAgainChangesNothing(t *testing.T) {
 		t.Fatalf("first run: %v", err)
 	}
 	conn := testdb.Connect(t, url)
+	if got := texts(t, conn, "SELECT count(*)::text FROM users"); !slices.Equal(got, []string{"5000"}) {
+		t.Errorf("users after the first run = %s, want 5000", got)
+	}
 	if _, err := conn.Exec(t.Context(), `
 		INSERT INTO users (id, first_name, last_name, city, signup_date, sms_consent, email_consent)
 		VALUES (1000000, 'Test', 'Person', 'Istanbul', '2026-01-01', true, false)`); err != nil {
@@ -95,14 +98,55 @@ func TestRunAgainChangesNothing(t *testing.T) {
 	if got := columns(t, conn); !slices.Equal(got, columnsBefore) {
 		t.Errorf("columns changed:\n got %q\nwant %q", got, columnsBefore)
 	}
-	if got := texts(t, conn, userRows); !slices.Equal(got, usersBefore) {
-		t.Errorf("users changed:\n got %q\nwant %q", got, usersBefore)
-	}
-	if got := texts(t, conn, eventRows); !slices.Equal(got, eventsBefore) {
-		t.Errorf("shopping events changed:\n got %q\nwant %q", got, eventsBefore)
-	}
+	checkSameRows(t, "users", texts(t, conn, userRows), usersBefore)
+	checkSameRows(t, "shopping events", texts(t, conn, eventRows), eventsBefore)
 	if got := texts(t, conn, migrations); !slices.Equal(got, migrationsBefore) {
 		t.Errorf("migration history changed:\n got %q\nwant %q", got, migrationsBefore)
+	}
+}
+
+func TestRunAtTheSameTime(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, databaseURL string)
+	}{
+		{"empty database", func(*testing.T, string) {}},
+		{"tables without users", func(t *testing.T, databaseURL string) {
+			config, err := pgx.ParseConfig(databaseURL)
+			if err != nil {
+				t.Fatalf("parse database URL: %v", err)
+			}
+			if err := createTables(t.Context(), config); err != nil {
+				t.Fatalf("create tables: %v", err)
+			}
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			url := testdb.New(t)
+			tt.prepare(t, url)
+
+			errs := make(chan error)
+			const setups = 4
+			for range setups {
+				go func() { errs <- run(t.Context(), env(url)) }()
+			}
+			for range setups {
+				if err := <-errs; err != nil {
+					t.Errorf("run: %v", err)
+				}
+			}
+
+			conn := testdb.Connect(t, url)
+			if got := texts(t, conn, "SELECT count(*)::text FROM users"); !slices.Equal(got, []string{"5000"}) {
+				t.Errorf("users = %s, want 5000", got)
+			}
+		})
 	}
 }
 
@@ -205,6 +249,21 @@ func runProgram(t *testing.T, databaseURL string) (int, string) {
 		t.Fatalf("start setup: %v", err)
 	}
 	return cmd.ProcessState.ExitCode(), string(output)
+}
+
+// checkSameRows reports only the first difference, because there are thousands of rows.
+func checkSameRows(t *testing.T, name string, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Errorf("%s: %d rows, want %d", name, len(got), len(want))
+		return
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("%s changed:\n got %s\nwant %s", name, got[i], want[i])
+			return
+		}
+	}
 }
 
 // columns describes every column of our own tables, in a fixed order.

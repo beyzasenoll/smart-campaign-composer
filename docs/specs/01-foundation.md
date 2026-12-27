@@ -27,8 +27,9 @@ Listed in the order we plan to build them.
 - [x] AC-4: When a migration fails, setup stops with an error that names the migration, and exits
   with a non-zero code.
   (verified: `TestRunNamesFailedMigration`, `TestRunRecoversFromFailedMigration`, `TestExitCode`)
-- [ ] AC-5: On an empty database, setup creates exactly 5,000 users with shopping events. When users
-  already exist, it adds and changes nothing.
+- [x] AC-5: On an empty database, setup creates exactly 5,000 users and their shopping events. About
+  10% of the users have no events. When users already exist, it adds and changes nothing.
+  (verified: tests in `backend/internal/seed`, `TestRunAgainChangesNothing`)
 - [ ] AC-6: Creating the data twice for the same day gives identical users and events. Creating it for
   a later day gives the same users, with every date moved by the same number of days.
 - [ ] AC-7: The data includes at least one person for each of these cases:
@@ -68,6 +69,7 @@ Listed in the order we plan to build them.
 | Database down at start or while running | AC-2, AC-9, AC-11 |
 | Database accepts connections but doesn't answer | AC-9 |
 | `docker compose up` run a second time | AC-3, AC-5 |
+| Two setups at the same time | AC-3, AC-5 (`TestRunAtTheSameTime`) |
 | Broken migration | AC-4, AC-13 |
 | Password appearing in a response | AC-10 |
 

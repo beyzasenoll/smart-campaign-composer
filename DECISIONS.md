@@ -136,6 +136,7 @@ backend/
   internal/campaign   drafts and approval
   internal/delivery   queue, rate limit and retries
   internal/llm        Claude, the mock model and prompts
+  internal/seed       fake customers and their shopping events
   internal/testdb     an empty database for each integration test
   migrations/
 frontend/             Vue 3, TypeScript, Vite
@@ -203,12 +204,17 @@ migrations, they could collide.
 
 **Decision:** `cmd/setup` runs the migrations, creates the fake data and exits. Docker Compose starts
 the other services only after it succeeds. Migrations are plain SQL files run by `goose` and built
-into the program. They only go forward: a mistake is fixed with a new migration.
+into the program. They only go forward: a mistake is fixed with a new migration. A PostgreSQL
+advisory lock lets only one setup work at a time. A second one waits, then finds nothing left to do.
 
 **Alternatives**
 - **The API does it at startup:** one program fewer, but the workers would have to wait for the API.
 - **`golang-migrate`:** very similar. Either would do.
 - **Our own runner:** no dependency, but it repeats solved work.
+- **No lock:** Docker Compose starts one setup, but a second one started by hand would fail with a
+  "duplicate key" error. The data would stay correct. Checking for users inside the transaction
+  doesn't help, because it can't see what another transaction hasn't committed.
+- **`goose`'s own lock:** covers the migrations, but not the fake data.
 - **Scripts that undo each migration:** more code to test that we would probably never use.
 
 **Cost:** A fourth program and one more dependency.
@@ -221,11 +227,24 @@ into the program. They only go forward: a mistake is fixed with a new migration.
 
 **Decision:** Go code creates 5,000 users from a fixed random seed. The people are the same every
 time, and event dates are counted back from the day the data is created.
+- The day is the date in UTC, and the last events are from the day before. The result doesn't depend
+  on the computer's time zone, and nothing is in the future.
+- About 10% of the users have no events, because audience rules must handle such people too.
+- Fixed shares of people left a cart recently, or bought soon after filling one. This way the example
+  brief always finds enough people on fresh data, and a rule that forgets "without buying" gives a
+  clearly different number.
+- Everything is saved in one transaction with PostgreSQL's `COPY`. If half of it could be saved, the
+  next run would see users and take the job for finished.
 
-**Alternatives:** A SQL file is easy to read, but its dates go stale.
+**Alternatives**
+- **A SQL file:** easy to read, but its dates go stale.
+- **Individual or batched inserts:** about 5.6 and 1.2 seconds, against 0.5 for `COPY`. Tests create
+  this data many times.
+- **Moving the dates on every start:** the data would never age, but setup would then change existing
+  data.
 
-**Cost:** Data in an existing database still ages. `docker compose down -v` starts again with fresh
-dates.
+**Cost:** Data in an existing database still ages, and after about a month the example brief finds
+nobody. `docker compose down -v` starts again with fresh dates.
 
 ## D-11: Tests run in Docker with their own database
 
