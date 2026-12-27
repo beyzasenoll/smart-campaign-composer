@@ -54,7 +54,10 @@ Setup
 ## How we work
 
 - The full requirements are in `docs/requirements.md`.
-- One milestone at a time. Agree on scope and acceptance criteria before writing code.
+- One milestone at a time, in this order. The user starts every step except `tdd`:
+  1. `/to-spec` writes `docs/specs/NN-name.md` with numbered acceptance criteria.
+  2. `/implement` builds one criterion using the `tdd` skill, then stops for review.
+  3. `/milestone-review` checks the finished branch and reports. It fixes nothing.
 - The user makes the important technical decisions. Explain alternatives, recommend one, and
   say so when the user's suggestion has a better alternative.
 - Record decisions and rejected alternatives in `DECISIONS.md`, not here.
