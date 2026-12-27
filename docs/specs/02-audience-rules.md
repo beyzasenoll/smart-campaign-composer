@@ -30,13 +30,16 @@ as a day and counts as 00:00 UTC.
 Listed in the order we plan to build them.
 
 **Checking a rule**
-- [ ] AC-1: Every supported condition is accepted. A rule is rejected, with a reason, if it:
+- [x] AC-1: Every supported condition is accepted. A rule is rejected, with a reason, if it:
   - isn't JSON, or has other text around the JSON
   - has no conditions
   - contains an unknown key, field or operator, or a value that is missing or doesn't belong there
   - asks about a name, contact detail or consent
-- [ ] AC-2: A rule is rejected, with a reason, if a number of days isn't from 1 to 365, a city isn't in
-  our data, or an amount is negative or has more than two decimals.
+
+  (verified: `TestParseAccepts`, `TestParseRejectsForm`, `TestParseRejectsWholeRule`)
+- [x] AC-2: A rule is rejected, with a reason, if a number of days isn't from 1 to 365, a city isn't in
+  our data, or an amount isn't a plain number from 0 to 1,000,000,000 lira with at most two decimals.
+  (verified: `TestParseAccepts`, `TestParseRejectsValues`, `TestParseRejectsWholeRule`)
 
 **Finding the audience**
 - [ ] AC-3: Each condition finds exactly the right people, including in these cases:

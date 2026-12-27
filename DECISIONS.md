@@ -378,8 +378,26 @@ model must never run.
     {"field": "last_purchase", "operator": "not_since_last_cart_add"}
   ]}
   ```
+- These are all the conditions:
+
+  | Field | Operators | Values |
+  |---|---|---|
+  | `city` | `in`, `not_in` | `cities` |
+  | `signup` | `within_days`, `more_than_days_ago` | `days` |
+  | `last_cart_add` | `within_days` | `days` |
+  | `last_purchase` | `within_days`, `not_within_days` | `days` |
+  | `last_purchase` | `never`, `not_since_last_cart_add` | none |
+  | `total_spent` | `at_least`, `at_most` | `amount` in lira, `days` |
 - One function turns JSON into a rule and rejects everything it doesn't know. Other packages can't
   build a usable rule in another way, so an unchecked one can't reach the database by accident.
+- One invalid condition rejects the whole rule, because leaving it out would find more people. The error
+  lists every problem at once, because the model gets only one more try.
+- We read the JSON with `encoding/json/v2`, which is part of Go. The older `encoding/json` accepts
+  `"FIELD"` for `"field"`, and uses the last value when a key appears twice.
+- Amounts are kept as whole kuruş in an `int64`, never as floating-point numbers, which can't hold
+  499.90 exactly. An amount can be at most 1,000,000,000 lira. That is far more than anyone spends, so a
+  larger number is a mistake. It also stays far below the largest `int64`, so turning lira into kuruş
+  can't overflow. Plain digits are required, because JSON also allows `1e400`.
 - Each allowed pair of field and operator has one fixed piece of SQL, written by us. Values are only
   passed as parameters.
 - The check for consent and contact details isn't part of the rule. The backend always adds it.
