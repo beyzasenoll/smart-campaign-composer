@@ -37,11 +37,11 @@ func Fill(ctx context.Context, conn *pgx.Conn, day time.Time) (bool, error) {
 }
 
 func copyUsers(ctx context.Context, tx pgx.Tx, users []User) error {
-	columns := []string{"id", "first_name", "last_name", "city", "signup_date", "sms_consent", "email_consent"}
+	columns := []string{"id", "first_name", "last_name", "email", "phone", "city", "signup_date", "sms_consent", "email_consent"}
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"users"}, columns,
 		pgx.CopyFromSlice(len(users), func(i int) ([]any, error) {
 			u := users[i]
-			return []any{u.ID, u.FirstName, u.LastName, u.City, u.SignupDate, u.SMSConsent, u.EmailConsent}, nil
+			return []any{u.ID, u.FirstName, u.LastName, orNull(u.Email), orNull(u.Phone), u.City, u.SignupDate, u.SMSConsent, u.EmailConsent}, nil
 		}))
 	return err
 }
@@ -55,4 +55,12 @@ func copyEvents(ctx context.Context, tx pgx.Tx, events []Event) error {
 			return []any{e.UserID, e.Kind, e.OccurredAt, lira}, nil
 		}))
 	return err
+}
+
+// orNull turns empty text into NULL, so that queries for missing contact details find these users.
+func orNull(text string) any {
+	if text == "" {
+		return nil
+	}
+	return text
 }

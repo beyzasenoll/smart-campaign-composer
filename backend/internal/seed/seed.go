@@ -2,6 +2,7 @@
 package seed
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"time"
 )
@@ -11,6 +12,9 @@ const (
 	istanbulShare = 0.30
 	smsShare      = 0.60
 	emailShare    = 0.70
+
+	noEmailShare = 0.05
+	noPhoneShare = 0.05
 
 	// How people shop. Everyone else has events on random days.
 	inactiveShare      = 0.10 // no events
@@ -27,6 +31,8 @@ type User struct {
 	ID           int64
 	FirstName    string
 	LastName     string
+	Email        string // empty when missing
+	Phone        string // empty when missing
 	City         string
 	SignupDate   time.Time
 	SMSConsent   bool
@@ -69,7 +75,7 @@ type generator struct {
 
 func (g *generator) addUser(id int64) {
 	signedUp := g.between(1, signupDays)
-	g.users = append(g.users, User{
+	user := User{
 		ID:           id,
 		FirstName:    g.pick(firstNames),
 		LastName:     g.pick(lastNames),
@@ -77,7 +83,15 @@ func (g *generator) addUser(id int64) {
 		SignupDate:   g.today.AddDate(0, 0, -signedUp),
 		SMSConsent:   g.chance(smsShare),
 		EmailConsent: g.chance(emailShare),
-	})
+	}
+	// Nobody can receive a message at these addresses. See D-10 in DECISIONS.md before changing them.
+	if !g.chance(noEmailShare) {
+		user.Email = fmt.Sprintf("customer-%04d@example.com", id)
+	}
+	if !g.chance(noPhoneShare) {
+		user.Phone = fmt.Sprintf("+90000%07d", id)
+	}
+	g.users = append(g.users, user)
 
 	// Nobody shops before signing up.
 	oldest := min(signedUp, historyDays)

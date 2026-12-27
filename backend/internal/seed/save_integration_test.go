@@ -43,6 +43,38 @@ func TestFillSavesEverything(t *testing.T) {
 	}
 }
 
+func TestFillSavesContactDetails(t *testing.T) {
+	t.Parallel()
+
+	conn := connectWithTables(t)
+	if _, err := seed.Fill(t.Context(), conn, today); err != nil {
+		t.Fatalf("Fill: %v", err)
+	}
+
+	users, _ := seed.Generate(today)
+	var want []string
+	for _, u := range users {
+		email, phone := u.Email, u.Phone
+		if email == "" {
+			email = "missing"
+		}
+		if phone == "" {
+			phone = "missing"
+		}
+		want = append(want, email+" "+phone)
+	}
+	// Only NULL becomes "missing" here. Empty text would show up as a difference.
+	got := queryTexts(t, conn, "SELECT coalesce(email, 'missing') || ' ' || coalesce(phone, 'missing') FROM users ORDER BY id")
+	if len(got) != len(want) {
+		t.Fatalf("%d users, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("user %d has %q, want %q", users[i].ID, got[i], want[i])
+		}
+	}
+}
+
 func TestFillSameDayGivesSameRows(t *testing.T) {
 	t.Parallel()
 

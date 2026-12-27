@@ -1,10 +1,12 @@
 package seed
 
+// Letters such as "ş" and "ğ" and the long name at the end matter for SMS length.
 var firstNames = []string{
-	"Ahmet", "Ali", "Aslı", "Ayşe", "Berk", "Burak", "Can", "Cem", "Deniz", "Derya",
+	"Ahmet", "Ali", "Aslı", "Ayşe", "Berk", "Burak", "Can", "Cem", "Çağrı", "Deniz", "Derya",
 	"Ece", "Elif", "Emre", "Esra", "Fatma", "Gizem", "Hakan", "Hüseyin", "İrem", "Kaan",
 	"Kerem", "Lale", "Mehmet", "Melis", "Merve", "Murat", "Mustafa", "Nazlı", "Okan", "Onur",
-	"Özge", "Pınar", "Selin", "Serkan", "Sibel", "Tolga", "Umut", "Yasemin", "Yusuf", "Zeynep",
+	"Özge", "Pınar", "Selin", "Serkan", "Sibel", "Tolga", "Tuğba", "Umut", "Yasemin", "Yusuf", "Zeynep",
+	"Muhammed Abdurrahman",
 }
 
 var lastNames = []string{

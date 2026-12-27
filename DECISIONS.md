@@ -233,6 +233,10 @@ time, and event dates are counted back from the day the data is created.
 - Fixed shares of people left a cart recently, or bought soon after filling one. This way the example
   brief always finds enough people on fresh data, and a rule that forgets "without buying" gives a
   clearly different number.
+- Emails look like `customer-0001@example.com`, because `example.com` is reserved for examples. Phone
+  numbers are `+90000` and seven digits, because no Turkish number starts with a zero after the
+  country code. A Go version of Google's phone number library rejects them as invalid.
+- 5% have no email and 5% have no phone, independent of their consent.
 - Everything is saved in one transaction with PostgreSQL's `COPY`. If half of it could be saved, the
   next run would see users and take the job for finished.
 
@@ -240,6 +244,8 @@ time, and event dates are counted back from the day the data is created.
 - **A SQL file:** easy to read, but its dates go stale.
 - **Individual or batched inserts:** about 5.6 and 1.2 seconds, against 0.5 for `COPY`. Tests create
   this data many times.
+- **Phone numbers with 555, as in films:** not safe in Turkey, where they count as valid mobile
+  numbers.
 - **Moving the dates on every start:** the data would never age, but setup would then change existing
   data.
 

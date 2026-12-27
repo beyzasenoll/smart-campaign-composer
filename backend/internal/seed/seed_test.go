@@ -1,8 +1,11 @@
 package seed_test
 
 import (
+	"regexp"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/seed"
 )
@@ -59,6 +62,77 @@ func TestGenerateEventDates(t *testing.T) {
 			t.Fatalf("user %d has an event at %s, want between signup on %s and %s",
 				e.UserID, e.OccurredAt, signup[e.UserID], today)
 		}
+	}
+}
+
+func TestGenerateSpecialCases(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		matches func(seed.User) bool
+	}{
+		{"consent to SMS and email", func(u seed.User) bool { return u.SMSConsent && u.EmailConsent }},
+		{"consent to SMS only", func(u seed.User) bool { return u.SMSConsent && !u.EmailConsent }},
+		{"consent to email only", func(u seed.User) bool { return !u.SMSConsent && u.EmailConsent }},
+		{"no consent", func(u seed.User) bool { return !u.SMSConsent && !u.EmailConsent }},
+		{"phone and email", func(u seed.User) bool { return u.Phone != "" && u.Email != "" }},
+		{"no phone", func(u seed.User) bool { return u.Phone == "" && u.Email != "" }},
+		{"no email", func(u seed.User) bool { return u.Email == "" && u.Phone != "" }},
+		{"no phone and no email", func(u seed.User) bool { return u.Phone == "" && u.Email == "" }},
+		{"consent to SMS without a phone", func(u seed.User) bool { return u.SMSConsent && u.Phone == "" }},
+		{"consent to email without an email", func(u seed.User) bool { return u.EmailConsent && u.Email == "" }},
+		{"first name with ş", func(u seed.User) bool { return strings.Contains(u.FirstName, "ş") }},
+		{"first name with ğ", func(u seed.User) bool { return strings.Contains(u.FirstName, "ğ") }},
+		{"first name of at least 20 characters", func(u seed.User) bool { return utf8.RuneCountInString(u.FirstName) >= 20 }},
+	}
+
+	users, _ := seed.Generate(today)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			count := 0
+			for _, u := range users {
+				if tt.matches(u) {
+					count++
+				}
+			}
+			t.Logf("%d users", count)
+			if count == 0 {
+				t.Error("no user matches")
+			}
+		})
+	}
+}
+
+// Nobody can receive a message at these addresses: example.com is reserved for examples, and Turkish
+// phone numbers never start with a zero after the country code.
+func TestGenerateSafeContactDetails(t *testing.T) {
+	t.Parallel()
+
+	safeEmail := regexp.MustCompile(`^[a-z0-9-]+@example\.com$`)
+	safePhone := regexp.MustCompile(`^\+90000[0-9]{7}$`)
+
+	users, _ := seed.Generate(today)
+	emails := make(map[string]bool)
+	phones := make(map[string]bool)
+	for _, u := range users {
+		if u.Email != "" {
+			if !safeEmail.MatchString(u.Email) || emails[u.Email] {
+				t.Fatalf("user %d has the email %q, want a different one for everyone, at example.com", u.ID, u.Email)
+			}
+			emails[u.Email] = true
+		}
+		if u.Phone != "" {
+			if !safePhone.MatchString(u.Phone) || phones[u.Phone] {
+				t.Fatalf("user %d has the phone %q, want a different one for everyone, starting with +90000", u.ID, u.Phone)
+			}
+			phones[u.Phone] = true
+		}
+	}
+	if len(emails) == 0 || len(phones) == 0 {
+		t.Errorf("%d emails and %d phones, want some of both", len(emails), len(phones))
 	}
 }
 

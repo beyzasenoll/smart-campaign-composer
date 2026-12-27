@@ -33,13 +33,17 @@ Listed in the order we plan to build them.
 - [x] AC-6: Creating the data twice for the same day gives identical users and events. Creating it for
   a later day gives the same users, with every date moved by the same number of days.
   (verified: `TestGenerateSameDay`, `TestGenerateLaterDay`, `TestFillSameDayGivesSameRows`)
-- [ ] AC-7: The data includes at least one person for each of these cases:
+- [x] AC-7: The data includes at least one person for each of these cases:
   - in Istanbul, added to the cart in the last 30 days, and: never bought, bought only before that,
     or bought after it
   - each of the four combinations of SMS and email consent
-  - no phone, no email, and consent to SMS without a phone
+  - no phone, no email, consent to SMS without a phone, and consent to email without an email
   - a first name with "ş" or "ğ", and a first name of at least 20 characters
-- [ ] AC-8: Every email address ends in `example.com`, and no phone number is valid.
+
+  (verified: `TestGenerateSuitsExampleCampaign`, `TestGenerateSpecialCases`,
+  `TestFillSavesContactDetails`)
+- [x] AC-8: Every email address ends in `example.com`, and no phone number is valid.
+  (verified: `TestGenerateSafeContactDetails`, `TestFillSavesContactDetails`)
 
 **Readiness**
 - [ ] AC-9: `GET /readyz` returns 200 when the API can query the database. When it can't, it returns
