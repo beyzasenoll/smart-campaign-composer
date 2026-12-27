@@ -25,7 +25,7 @@ def git_config(key):
     result = subprocess.run(
         ["git", "config", "--get-all", key], cwd=ROOT, capture_output=True, text=True
     )
-    return result.stdout.split()
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
 def find_sensitive_values(texts):
@@ -39,7 +39,6 @@ def find_sensitive_values(texts):
         for field in ("accountUuid", "organizationUuid", "account"):
             for value in re.findall(rf'"{field}":"([0-9a-f-]{{32,}})"', text):
                 values[value] = "[REDACTED_ACCOUNT_ID]"
-    # Last, because the email address may contain the username.
     values[Path.home().name] = "[REDACTED_USER]"
     return values
 
@@ -47,7 +46,8 @@ def find_sensitive_values(texts):
 def redact(text, values, keep):
     """Replace every sensitive value, but leave public names such as the Git username intact."""
     text = API_KEY.sub("[REDACTED_API_KEY]", text)
-    ordered = [v for v in values if v != Path.home().name] + keep + [Path.home().name]
+    # Longest first, so that a value isn't missed because it starts with a shorter one.
+    ordered = sorted([*values, *keep], key=len, reverse=True)
     pattern = re.compile("|".join(re.escape(v) for v in ordered))
     return pattern.sub(lambda m: values.get(m.group(), m.group()), text)
 
@@ -63,7 +63,8 @@ def check(name, original, redacted, values, keep):
             except ValueError as error:
                 sys.exit(f"{name}:{number}: not valid JSON after redaction: {error}")
     for public in keep:
-        redacted = redacted.replace(public, "")
+        if any(v in public for v in values):
+            redacted = redacted.replace(public, "")
     if API_KEY.search(redacted) or any(v in redacted for v in values):
         sys.exit(f"{name}: a sensitive value is still present")
 

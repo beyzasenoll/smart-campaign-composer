@@ -28,18 +28,20 @@ class ExportSessionsTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name).resolve()
+        self.root = Path(temp.name).resolve()
 
-        self.home = root / "home" / USERNAME
-        self.home.mkdir(parents=True)
-        (self.home / ".gitconfig").write_text(
-            f"[user]\n\tname = {PUBLIC_NAME}\n\temail = {EMAIL}\n"
-        )
-
-        self.project = root / "project"
+        self.project = self.root / "project"
         (self.project / "scripts").mkdir(parents=True)
         shutil.copy(SCRIPT, self.project / "scripts")
+        self.create_home(USERNAME, PUBLIC_NAME)
 
+    def create_home(self, username, public_name):
+        """Create and use a home folder for this username, with this name in the Git settings."""
+        self.home = self.root / "home" / username
+        self.home.mkdir(parents=True)
+        (self.home / ".gitconfig").write_text(
+            f"[user]\n\tname = {public_name}\n\temail = {EMAIL}\n"
+        )
         folder = re.sub(r"[^A-Za-z0-9]", "-", str(self.project))
         self.source = self.home / ".claude" / "projects" / folder
 
@@ -86,6 +88,27 @@ class ExportSessionsTest(unittest.TestCase):
             self.export_ok(f'{{"cwd":"/Users/{USERNAME}/code","author":"{PUBLIC_NAME}"}}\n'),
             f'{{"cwd":"/Users/[REDACTED_USER]/code","author":"{PUBLIC_NAME}"}}\n',
         )
+
+    def test_replaces_username_that_resembles_the_public_name(self):
+        for username, public_name in [
+            ("adalovelace", "ada lovelace"),
+            ("ada-private", "ada"),
+            ("lovelace", "ada lovelace"),
+        ]:
+            with self.subTest(username=username, public_name=public_name):
+                self.create_home(username, public_name)
+                self.assertEqual(
+                    self.export_ok(f'{{"cwd":"/Users/{username}/code","author":"{public_name}"}}\n'),
+                    f'{{"cwd":"/Users/[REDACTED_USER]/code","author":"{public_name}"}}\n',
+                )
+
+    def test_stops_when_the_public_name_hides_the_username(self):
+        self.create_home("adalove", "dev-ada")
+        # "dev-ada" is kept, which leaves the end of the username behind it.
+        result = self.export({"s1.jsonl": '{"branch":"dev-adalove"}\n'})
+        self.assertIn("a sensitive value is still present", result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.project / "ai-sessions" / "s1.jsonl").exists())
 
     def test_replaces_account_ids_everywhere(self):
         self.assertEqual(
