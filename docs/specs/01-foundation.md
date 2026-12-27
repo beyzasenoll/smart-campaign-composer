@@ -12,9 +12,9 @@ application and its database of fake customers are ready.
 Listed in the order we plan to build them.
 
 **Tests for the transcript export**
-- [ ] AC-1: `make test` checks the export script: a planted email address, username, account ID and
+- [x] AC-1: `make test` checks the export script: a planted email address, username, account ID and
   API key are all replaced, everything else stays the same, and a damaged transcript stops the export
-  with an error.
+  with an error. (verified: `scripts/test_export_sessions.py`)
 
 **API**
 - [ ] AC-2: `GET /healthz` returns 200 while the API is running, even when the database is down.

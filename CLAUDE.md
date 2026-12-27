@@ -8,7 +8,12 @@ Stack: Go backend, Vue.js frontend, Claude API.
 
 ## Status
 
-Environment setup. There is no application code yet.
+Milestone 01, `docs/specs/01-foundation.md`. There is no application code yet.
+
+## Commands
+
+- `make test` runs all tests in Docker. The containers are defined in `compose.test.yaml`.
+- `make export-sessions` copies redacted transcripts to `ai-sessions/`.
 
 ## Architecture
 

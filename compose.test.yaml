@@ -1,0 +1,15 @@
+# Everything `make test` needs. Kept apart from the application, so tests never touch its data.
+name: campaign-composer-test
+
+services:
+  export-tests:
+    build:
+      context: scripts
+      dockerfile_inline: |
+        FROM python:3.13-alpine
+        RUN apk add --no-cache git
+    network_mode: none
+    volumes:
+      - ./scripts:/scripts:ro
+    working_dir: /scripts
+    command: python -B -m unittest -v test_export_sessions
