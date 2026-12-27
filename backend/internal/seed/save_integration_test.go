@@ -28,19 +28,15 @@ func TestFillSavesEverything(t *testing.T) {
 		t.Error("Fill reported that it saved nothing")
 	}
 
-	_, events := seed.Generate(today)
-	var wantKurus int64
-	for _, e := range events {
-		wantKurus += e.Kurus
-	}
-	checkCounts(t, conn, 5000, len(events))
-	var gotKurus int64
-	if err := conn.QueryRow(t.Context(), "SELECT (sum(amount) * 100)::bigint FROM shopping_events").Scan(&gotKurus); err != nil {
-		t.Fatalf("add up amounts: %v", err)
-	}
-	if gotKurus != wantKurus {
-		t.Errorf("total amount = %d kuruş, want %d", gotKurus, wantKurus)
-	}
+	users := queryStructs[seed.User](t, conn, `
+		SELECT id, first_name, last_name, coalesce(email, '') AS email, coalesce(phone, '') AS phone,
+		       city, signup_date, sms_consent, email_consent
+		FROM users ORDER BY id`)
+	events := queryStructs[seed.Event](t, conn, `
+		SELECT user_id, kind, occurred_at, (amount * 100)::bigint AS kurus
+		FROM shopping_events ORDER BY id`)
+	wantUsers, wantEvents := seed.Generate(today)
+	checkSameData(t, users, wantUsers, events, wantEvents)
 }
 
 func TestFillSavesContactDetails(t *testing.T) {
@@ -184,14 +180,25 @@ func checkCounts(t *testing.T, conn *pgx.Conn, wantUsers, wantEvents int) {
 // queryTexts returns the rows of a query with one text column.
 func queryTexts(t *testing.T, conn *pgx.Conn, query string) []string {
 	t.Helper()
+	return queryRows(t, conn, query, pgx.RowTo[string])
+}
+
+// queryStructs returns the rows of a query whose column names match the fields of T.
+func queryStructs[T any](t *testing.T, conn *pgx.Conn, query string) []T {
+	t.Helper()
+	return queryRows(t, conn, query, pgx.RowToStructByName[T])
+}
+
+func queryRows[T any](t *testing.T, conn *pgx.Conn, query string, read pgx.RowToFunc[T]) []T {
+	t.Helper()
 
 	rows, err := conn.Query(t.Context(), query)
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	result, err := pgx.CollectRows(rows, read)
 	if err != nil {
 		t.Fatalf("read rows: %v", err)
 	}
-	return texts
+	return result
 }
