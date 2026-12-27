@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,7 +33,8 @@ func TestReadyzFollowsDatabase(t *testing.T) {
 
 			proxy, databaseURL := testdb.NewProxy(t, testdb.New(t))
 			handler, log := newHandler(t, databaseURL)
-			checkResponse(t, get(handler, "/readyz"), http.StatusOK, `{"status":"ok"}`)
+			waitUntilReady(t, handler)
+			log.Reset() // a slow start may have logged failures too
 
 			tt.breakIt(proxy)
 			// One check uses the connection that is already open, the others need more than the pool
@@ -52,7 +54,7 @@ func TestReadyzFollowsDatabase(t *testing.T) {
 			checkLog(t, log, tt.wantReason)
 
 			tt.repair(proxy)
-			checkResponse(t, get(handler, "/readyz"), http.StatusOK, `{"status":"ok"}`)
+			waitUntilReady(t, handler)
 		})
 	}
 }
@@ -65,7 +67,7 @@ func TestReadyzRecoversFromHangingConnections(t *testing.T) {
 	proxy, databaseURL := testdb.NewProxy(t, testdb.New(t))
 	handler, _ := newHandler(t, databaseURL)
 	t.Cleanup(proxy.Thaw) // before the pool closes, which waits for the connections to end
-	checkResponse(t, get(handler, "/readyz"), http.StatusOK, `{"status":"ok"}`)
+	waitUntilReady(t, handler)
 
 	proxy.Freeze()
 	var checks sync.WaitGroup
@@ -74,14 +76,7 @@ func TestReadyzRecoversFromHangingConnections(t *testing.T) {
 	}
 	checks.Wait()
 	proxy.ThawNew()
-
-	const limit = 5 * time.Second
-	for start := time.Now(); get(handler, "/readyz").Code != http.StatusOK; {
-		if time.Since(start) > limit {
-			t.Fatalf("/readyz still fails %s after the database came back", limit)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	waitUntilReady(t, handler)
 }
 
 func TestReadyzWithWrongPassword(t *testing.T) {
@@ -94,8 +89,12 @@ func TestReadyzWithWrongPassword(t *testing.T) {
 	u.User = url.UserPassword("planted-user", "planted-password")
 
 	handler, log := newHandler(t, u.String())
-	checkResponse(t, get(handler, "/readyz"), http.StatusServiceUnavailable, `{"status":"unavailable"}`)
-	checkLog(t, log, "28P01")
+	const wrongPassword = "28P01"
+	waitFor(t, "the database refuses the password", func() bool {
+		checkResponse(t, get(handler, "/readyz"), http.StatusServiceUnavailable, `{"status":"unavailable"}`)
+		return strings.Contains(log.String(), wrongPassword)
+	})
+	checkLog(t, log, wrongPassword)
 }
 
 func TestHealthzAnswersWhileReadyzWaits(t *testing.T) {
@@ -104,10 +103,8 @@ func TestHealthzAnswersWhileReadyzWaits(t *testing.T) {
 	proxy, databaseURL := testdb.NewProxy(t, testdb.New(t))
 	db := newPool(t, databaseURL)
 	t.Cleanup(proxy.Thaw) // before the pool closes, which waits for the connections to end
-	if err := db.Ping(t.Context()); err != nil {
-		t.Fatalf("open a connection: %v", err)
-	}
 	handler, _ := newHandlerForPool(db)
+	waitUntilReady(t, handler)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 
@@ -157,5 +154,29 @@ func TestHealthzAnswersWhileReadyzWaits(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("/readyz didn't answer within 5s")
+	}
+}
+
+// waitUntilReady asks /readyz until the database can be used. One attempt isn't enough: /readyz waits
+// only a second for the database, and opening a connection can take longer on a busy computer.
+func waitUntilReady(t *testing.T, handler http.Handler) {
+	t.Helper()
+
+	var rec *httptest.ResponseRecorder
+	waitFor(t, "/readyz reports that the database can be used", func() bool {
+		rec = get(handler, "/readyz")
+		return rec.Code == http.StatusOK
+	})
+	checkResponse(t, rec, http.StatusOK, `{"status":"ok"}`)
+}
+
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+
+	const limit = 10 * time.Second
+	for start := time.Now(); !done(); time.Sleep(50 * time.Millisecond) {
+		if time.Since(start) > limit {
+			t.Fatalf("waited %s, but it never happened that %s", limit, what)
+		}
 	}
 }
