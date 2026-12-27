@@ -398,8 +398,12 @@ model must never run.
   499.90 exactly. An amount can be at most 1,000,000,000 lira. That is far more than anyone spends, so a
   larger number is a mistake. It also stays far below the largest `int64`, so turning lira into kuruş
   can't overflow. Plain digits are required, because JSON also allows `1e400`.
-- Each allowed pair of field and operator has one fixed piece of SQL, written by us. Values are only
-  passed as parameters.
+- Each allowed pair of field and operator has one fixed piece of SQL, written by us, in the same table
+  that lists its values. Nothing from the model becomes part of the SQL: field and operator only select
+  a piece, and values are passed as parameters, which PostgreSQL receives separately. Tests prove this
+  with SQL as a city name, without relying on the check of the city.
+- The current time comes from Go as a parameter, so every condition uses the same moment and tests can
+  choose it. Signups are compared in UTC, whatever the time zone of the database session.
 - The check for consent and contact details isn't part of the rule. The backend always adds it.
 - "Everyone", "we can't filter by this" and "no audience named" are separate answers next to the rule,
   so an empty list never means everyone.

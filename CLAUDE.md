@@ -33,7 +33,7 @@ The reasons and alternatives are in `DECISIONS.md`.
 - Live updates use Server-Sent Events.
 - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
 - Backend packages are grouped by purpose. So far: `api`, `database` (address and safe error
-  messages), `segment` (checks audience rules), `seed` (fake customers) and `testdb` (test databases).
+  messages), `segment` (checks audience rules and finds the people), `seed` (fake customers) and `testdb` (test databases).
   Planned: `content`, `campaign`, `delivery` and `llm`.
 
 Not decided yet: the default Claude model. Open requirement questions are in `assumptions.md`. Don't

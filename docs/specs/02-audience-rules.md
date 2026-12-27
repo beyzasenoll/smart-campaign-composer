@@ -42,14 +42,19 @@ Listed in the order we plan to build them.
   (verified: `TestParseAccepts`, `TestParseRejectsValues`, `TestParseRejectsWholeRule`)
 
 **Finding the audience**
-- [ ] AC-3: Each condition finds exactly the right people, including in these cases:
-  - an event or signup exactly at the edge of the N days
+- [x] AC-3: Each condition finds exactly the right people, including in these cases:
+  - an event or signup exactly at the edge of the N days, which counts as within them
+  - an event or signup in the future, which never counts
   - nothing in the cart ever: never matches "not bought since the latest cart addition"
   - a purchase before, after and at the same moment as the latest cart addition; at the same moment
     counts as bought
   - no purchases ever: matches "never bought" and "not bought within N days", and counts as having
     spent 0 lira
-- [ ] AC-4: With several conditions, only people who meet all of them are found.
+
+  (verified: `TestCountConditions`)
+- [x] AC-4: With several conditions, only people who meet all of them are found.
+  (verified: `TestCountNeedsEveryCondition`, `TestCountKeepsValuesApart`,
+  `TestCountConditionsThatExcludeEachOther`)
 - [ ] AC-5: The audience has four numbers: people who match the rule, and of those, people reachable on
   at least one channel, by SMS, and by email. A person is reachable on a channel if they agreed to it
   and have the contact detail for it. Someone reachable on both counts once as reachable.

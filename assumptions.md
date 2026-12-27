@@ -61,6 +61,9 @@ more people than the marketer asked for.
 ### A-14: What exactly are "the last 30 days"? (Confirmed)
 Whole days would depend on a time zone.
 - **Agreed:** the 30 × 24 hours before now. Periods can be 1 to 365 days long.
+- Something that happened exactly 30 × 24 hours ago, or right now, is still within them.
+- Signups and events in the future are ignored, as if they hadn't happened. This also holds for "never
+  bought" and "not since adding to the cart".
 - The signup is stored as a day without a time. It counts as 00:00 UTC on that day.
 
 ### A-15: What if a brief names a city we don't have? (Confirmed)

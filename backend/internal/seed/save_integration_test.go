@@ -3,23 +3,20 @@
 package seed_test
 
 import (
-	"database/sql"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/seed"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/testdb"
-	"github.com/beyzasenoll/smart-campaign-composer/backend/migrations"
 )
 
 func TestFillSavesEverything(t *testing.T) {
 	t.Parallel()
 
-	conn := connectWithTables(t)
+	conn := testdb.ConnectWithTables(t)
 	created, err := seed.Fill(t.Context(), conn, today)
 	if err != nil {
 		t.Fatalf("Fill: %v", err)
@@ -42,7 +39,7 @@ func TestFillSavesEverything(t *testing.T) {
 func TestFillSavesContactDetails(t *testing.T) {
 	t.Parallel()
 
-	conn := connectWithTables(t)
+	conn := testdb.ConnectWithTables(t)
 	if _, err := seed.Fill(t.Context(), conn, today); err != nil {
 		t.Fatalf("Fill: %v", err)
 	}
@@ -74,7 +71,7 @@ func TestFillSavesContactDetails(t *testing.T) {
 func TestFillSameDayGivesSameRows(t *testing.T) {
 	t.Parallel()
 
-	first, second := connectWithTables(t), connectWithTables(t)
+	first, second := testdb.ConnectWithTables(t), testdb.ConnectWithTables(t)
 	if _, err := seed.Fill(t.Context(), first, today); err != nil {
 		t.Fatalf("fill the first database: %v", err)
 	}
@@ -103,7 +100,7 @@ func TestFillSameDayGivesSameRows(t *testing.T) {
 func TestFillLeavesExistingUsersAlone(t *testing.T) {
 	t.Parallel()
 
-	conn := connectWithTables(t)
+	conn := testdb.ConnectWithTables(t)
 	// This ID is also in the generated data.
 	if _, err := conn.Exec(t.Context(), `
 		INSERT INTO users (id, first_name, last_name, city, signup_date, sms_consent, email_consent)
@@ -129,7 +126,7 @@ func TestFillLeavesExistingUsersAlone(t *testing.T) {
 func TestFillSavesAllOrNothing(t *testing.T) {
 	t.Parallel()
 
-	conn := connectWithTables(t)
+	conn := testdb.ConnectWithTables(t)
 	if _, err := conn.Exec(t.Context(), "ALTER TABLE shopping_events ADD CONSTRAINT refuse_all CHECK (false)"); err != nil {
 		t.Fatalf("make events fail: %v", err)
 	}
@@ -146,22 +143,6 @@ func TestFillSavesAllOrNothing(t *testing.T) {
 	}
 	_, events := seed.Generate(today)
 	checkCounts(t, conn, 5000, len(events))
-}
-
-// connectWithTables connects to a new database that has tables but no rows.
-func connectWithTables(t *testing.T) *pgx.Conn {
-	t.Helper()
-
-	url := testdb.New(t)
-	db, err := sql.Open("pgx", url)
-	if err != nil {
-		t.Fatalf("open database: %v", err)
-	}
-	defer db.Close()
-	if err := migrations.Up(t.Context(), db); err != nil {
-		t.Fatalf("create tables: %v", err)
-	}
-	return testdb.Connect(t, url)
 }
 
 func checkCounts(t *testing.T, conn *pgx.Conn, wantUsers, wantEvents int) {

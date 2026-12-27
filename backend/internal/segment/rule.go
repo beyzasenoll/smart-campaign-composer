@@ -35,26 +35,40 @@ type kind struct {
 	operator string
 }
 
-// values says which values a condition needs. All others are refused.
-type values struct {
+// spec says which values a condition needs, and refuses all others. Its SQL finds the people who meet
+// the condition. {cities}, {since}, {now} and {kurus} mark the places of the values, see audience.go.
+type spec struct {
 	cities, days, amount bool
+	sql                  string
 }
 
 // supported lists every condition that a rule can contain. Consent and contact details must never be
 // here: the audience query always checks them itself.
-var supported = map[kind]values{
-	{"city", "in"}:                               {cities: true},
-	{"city", "not_in"}:                           {cities: true},
-	{"signup", "within_days"}:                    {days: true},
-	{"signup", "more_than_days_ago"}:             {days: true},
-	{"last_cart_add", "within_days"}:             {days: true},
-	{"last_purchase", "within_days"}:             {days: true},
-	{"last_purchase", "not_within_days"}:         {days: true},
-	{"last_purchase", "never"}:                   {},
-	{"last_purchase", "not_since_last_cart_add"}: {},
-	{"total_spent", "at_least"}:                  {days: true, amount: true},
-	{"total_spent", "at_most"}:                   {days: true, amount: true},
+var supported = map[kind]spec{
+	{"city", "in"}:                               {cities: true, sql: "u.city = ANY({cities})"},
+	{"city", "not_in"}:                           {cities: true, sql: "u.city <> ALL({cities})"},
+	{"signup", "within_days"}:                    {days: true, sql: signup + " BETWEEN {since} AND {now}"},
+	{"signup", "more_than_days_ago"}:             {days: true, sql: signup + " < {since}"},
+	{"last_cart_add", "within_days"}:             {days: true, sql: latestCart + " >= {since}"},
+	{"last_purchase", "within_days"}:             {days: true, sql: latestPurchase + " >= {since}"},
+	{"last_purchase", "not_within_days"}:         {days: true, sql: "coalesce(" + latestPurchase + " < {since}, true)"},
+	{"last_purchase", "never"}:                   {sql: latestPurchase + " IS NULL"},
+	{"last_purchase", "not_since_last_cart_add"}: {sql: latestCart + " > coalesce(" + latestPurchase + ", '-infinity')"},
+	{"total_spent", "at_least"}:                  {days: true, amount: true, sql: spentKurus + " >= {kurus}"},
+	{"total_spent", "at_most"}:                   {days: true, amount: true, sql: spentKurus + " <= {kurus}"},
 }
+
+// Parts of the SQL above. Events after {now} don't count, as if they hadn't happened.
+const (
+	// A signup has no time. Without UTC, the result would depend on the time zone of the session.
+	signup = "u.signup_date::timestamp AT TIME ZONE 'UTC'"
+
+	// These are NULL for people without such an event.
+	latestCart     = "(SELECT max(occurred_at) FROM shopping_events WHERE user_id = u.id AND kind = 'cart_add' AND occurred_at <= {now})"
+	latestPurchase = "(SELECT max(occurred_at) FROM shopping_events WHERE user_id = u.id AND kind = 'purchase' AND occurred_at <= {now})"
+
+	spentKurus = "coalesce((SELECT sum(amount) * 100 FROM shopping_events WHERE user_id = u.id AND kind = 'purchase' AND occurred_at BETWEEN {since} AND {now}), 0)"
+)
 
 // Parse checks a rule in JSON. A rule can name only the given cities, in the same spelling. If any
 // condition is invalid, Parse rejects the whole rule, because without that condition it would find more
