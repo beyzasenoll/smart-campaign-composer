@@ -23,6 +23,14 @@ func (f modelFunc) ProposeAudience(context.Context, segment.Request) ([]byte, er
 	return []byte(f()), nil
 }
 
+// slowModel never answers.
+type slowModel struct{}
+
+func (slowModel) ProposeAudience(ctx context.Context, _ segment.Request) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
 const cartAnswer = `{"answer":"rule","rule":{"conditions":[{"field":"last_cart_add","operator":"within_days","days":30}]}}`
 
 func TestAudienceAnswers(t *testing.T) {
@@ -81,6 +89,26 @@ func TestAudienceWithoutUsableAnswer(t *testing.T) {
 				t.Errorf("log = %q, which contains the brief or what the model said", log)
 			}
 		})
+	}
+}
+
+// Both the model and the database can be too slow. The marketer and the log must learn which one it was.
+// The test doesn't wait for the full 30 seconds.
+func TestAudienceWhenModelIsTooSlow(t *testing.T) {
+	t.Parallel()
+
+	handler, log := newHandlerWithModel(t, newShop(t), slowModel{})
+	waitUntilReady(t, handler) // otherwise a slow database could use up the time before the model is asked
+	log.Reset()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"brief":"secret shoppers"}`)))
+
+	checkResponse(t, rec, http.StatusBadGateway, `{"error":"model_failed"}`)
+	checkLog(t, log, "the model gave no answer in time")
+	if strings.Contains(log.String(), "secret") {
+		t.Errorf("log = %q, which contains the brief", log)
 	}
 }
 
