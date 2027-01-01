@@ -17,6 +17,13 @@ regexes = [
 ]
 
 [[rules.allowlists]]
+description = "Documentation examples: the name of the API key variable in quoted text, without a value"
+condition = "AND"
+paths = ['''^ai-sessions/.*\.jsonl(\.record)?$''']
+regexTarget = "match"
+regexes = ['''^key: `ANTHROPIC_API_KEY= ?$''']
+
+[[rules.allowlists]]
 description = "Public checksums of Go modules, as in go.sum"
 condition = "AND"
 paths = ['''^ai-sessions/''']
