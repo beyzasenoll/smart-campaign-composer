@@ -1,33 +1,44 @@
 # AI Session Records
 
-Original Claude Code transcripts (JSONL) for this project, including tool calls, tool results and
+Claude Code transcripts (JSONL) for this project, including tool calls, tool results and
 subagent sessions. `<session>.jsonl` is the main conversation. Its subagents are in
 `<session>/subagents/`, and long command output is in `<session>/tool-results/`.
 
-Not everything is in this public repository, see [Omitted records](#omitted-records).
+Every Claude Code conversation of this project is included, with the company's text masked (see
+[Masked text](#masked-text)). ChatGPT conversations are not included yet, see [Omitted records](#omitted-records).
 
 ## Sessions
 
 | Session | Date | In the repository | Contents |
 |---|---|---|---|
 | `3200247d` | 2026-12-27 | Yes | First attempt. The requirements were missing from the message, so it was restarted. |
-| `c592bb9f` | 2026-12-27 to 2027-01-01 | Only its subagents and long command output | Development environment: planning, CLAUDE.md, permission rules, hooks, session export, skills and the review subagent. Then the architecture decisions and all four milestones, each with a spec, implementation, review, fixes and merge: 01 (foundation), 02 (audience rules), 03 (audience and texts from Claude, with evals) and 04 (approval and delivery). Also the main README and these session records. |
-| `8fe09b3c` | 2026-12-27 to 2027-01-01 | No | Continues `c592bb9f`. It starts with a copy of that conversation, and then has the final export of these records. |
-| `cf26f31f` | 2026-12-27 | No | Automated trial of the review subagent on a fake milestone, started from `c592bb9f`. |
-| `349bdf6e` | 2027-01-01 | No | The new design of the page, in parallel with the fixes of milestone 04 in `c592bb9f`. Also a correction in the requirements. |
+| `c592bb9f` | 2026-12-27 to 2027-01-01 | Yes, with masks | Development environment: planning, CLAUDE.md, permission rules, hooks, session export, skills and the review subagent. Then the architecture decisions and all four milestones, each with a spec, implementation, review, fixes and merge: 01 (foundation), 02 (audience rules), 03 (audience and texts from Claude, with evals) and 04 (approval and delivery). Also the main README and these session records. |
+| `8fe09b3c` | 2026-12-27 to 2027-01-01 | Yes, with masks | Continues `c592bb9f`. It starts with a copy of that conversation, and then has the final export of these records. |
+| `cf26f31f` | 2026-12-27 | Yes, with masks | Automated trial of the review subagent on a fake milestone, started from `c592bb9f`. |
+| `349bdf6e` | 2027-01-01 | Yes, with masks | The new design of the page, in parallel with the fixes of milestone 04 in `c592bb9f`. Also a correction in the requirements. |
+| `cf92e975` | 2026-12-27 to 2027-01-01 | Yes, with masks | Continues `8fe09b3c` after a context summary. It starts with a copy of that conversation, then has the session records work and the privacy checks. |
 
 ## Omitted records
 
 | Record | Reason |
 |---|---|
-| `c592bb9f`, main conversation | Contains the company's original case text and example brief, which are not ours to publish. |
-| `8fe09b3c` | The same, because it starts with a copy of `c592bb9f`. |
-| `cf26f31f` | Contains the company's original case text. |
-| `349bdf6e` | Contains the company's original example brief. |
-| ChatGPT conversations | Not exported yet. ChatGPT was used to discuss and prepare some of the prompts. |
+| ChatGPT conversations | Not exported yet. ChatGPT was used to discuss the architecture and to prepare some of the prompts, so these records are still missing. |
 
-The export would have to change these conversations to remove the company's texts, but they should stay intact. So they
-are left out as a whole. The developer has the complete exports and can share them privately.
+## Masked text
+
+The company's original case text, its example campaign brief and its evaluation weights are not
+published. They are replaced by these placeholders:
+
+| Placeholder | Replaces |
+|---|---|
+| `[REDACTED_CASE_TEXT]` | The company's original case text, where it was read from a file, quoted or repeated. Text the developer typed is not masked with this placeholder. |
+| `[REDACTED_COMPANY_BRIEF]` | The company's example campaign brief, in Turkish and in English. |
+| `[REDACTED_WEIGHT]` | The evaluation weights. Only the number is replaced. |
+| `[REDACTED_EMAIL]` | Two other people's email addresses that appeared in the transcripts. |
+
+- The first message of each conversation, where the developer summarized the requirements, keeps its text. Only its example brief and its weights are masked.
+- Everything else is unchanged. Each record stays valid JSON, and the number of lines in each file is the same as in the original.
+- These masks were applied by a local step outside this repository, because its rules contain the text they hide. `make export-sessions` copies the unmasked transcripts again, so the masks must be applied again before any new copy is committed.
 
 ## Subagents of `c592bb9f`
 
@@ -61,5 +72,9 @@ are left out as a whole. The developer has the complete exports and can share th
 
 Everything else is copied unchanged. These placeholders can also appear in the original
 conversation, where the export script itself was written and discussed.
+
+`.gitleaks.toml` has narrow exceptions for the text that gitleaks reports in these records: the name of the
+API key variable in quoted documentation (without a value), one public API feature name with random turn IDs,
+and Go module checksums.
 
 A session can't record its own ending, so each one is exported again after it has finished.
