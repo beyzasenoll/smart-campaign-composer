@@ -14,6 +14,7 @@ export type Answer =
 const answers = ['rule', 'everyone', 'unsupported', 'no_audience']
 
 const apiErrors = [
+  'brief_refused',
   'model_failed',
   'invalid_answer',
   'database_unavailable',

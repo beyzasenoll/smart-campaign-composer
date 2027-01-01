@@ -111,6 +111,7 @@ describe('without an audience, shows no numbers and helps', () => {
   test.each([
     ['the model fails', () => answer(502, { error: 'model_failed' }), "The model didn't answer", 'Try again'],
     ['the model answers nonsense', () => answer(502, { error: 'invalid_answer' }), 'no usable answer', 'simpler words'],
+    ['the model refuses', () => answer(422, { error: 'brief_refused' }), 'refused', 'Reword'],
     ['the database is down', () => answer(503, { error: 'database_unavailable' }), 'customer data', 'Try again'],
     ['the brief is too long', () => answer(400, { error: 'brief_too_long' }), 'too long', '2,000 characters'],
     ['the brief is empty', () => answer(400, { error: 'brief_empty' }), 'empty', 'Write who'],

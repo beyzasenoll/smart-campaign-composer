@@ -30,6 +30,7 @@ const (
 	invalidRequest      errorCode = "invalid_request"
 	briefEmpty          errorCode = "brief_empty"
 	briefTooLong        errorCode = "brief_too_long"
+	briefRefused        errorCode = "brief_refused"
 	modelFailed         errorCode = "model_failed"
 	invalidAnswer       errorCode = "invalid_answer"
 	databaseUnavailable errorCode = "database_unavailable"
@@ -72,6 +73,9 @@ func handleAudience(db *pgxpool.Pool, model segment.Model, logger *slog.Logger) 
 		case errors.Is(err, segment.ErrInvalidAnswer):
 			logger.Error("no audience", "reason", err)
 			writeError(w, http.StatusBadGateway, invalidAnswer)
+		case errors.Is(err, segment.ErrRefused):
+			logger.Warn("no audience", "reason", err)
+			writeError(w, http.StatusUnprocessableEntity, briefRefused)
 		default:
 			logger.Error("no audience: database is not available", "reason", database.Reason(err))
 			writeError(w, http.StatusServiceUnavailable, databaseUnavailable)

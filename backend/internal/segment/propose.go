@@ -20,11 +20,15 @@ type Request struct {
 	Rejected *Rejection // nil in the first attempt
 }
 
-// Rejection tells the model what was wrong with its first answer.
+// Rejection tells the model what was wrong with its first answer. A model returns one as its error if it
+// gave an answer that is unusable already, for example because it was cut off.
 type Rejection struct {
-	Answer []byte
+	Answer []byte // can be empty
 	Reason string
 }
+
+// Error says nothing about the answer, because errors are logged.
+func (*Rejection) Error() string { return "the model gave an unusable answer" }
 
 // Proposal is the model's answer, with the audience if there is one.
 type Proposal struct {
@@ -39,6 +43,7 @@ var (
 	ErrModelFailed   = errors.New("the model failed")
 	ErrModelTimeout  = errors.New("the model gave no answer in time")
 	ErrInvalidAnswer = errors.New("the model gave an invalid answer twice")
+	ErrRefused       = errors.New("the model refused the brief") // a model returns this itself
 )
 
 // proposeTimeout covers everything between the brief and the result: both attempts and the database.
@@ -79,7 +84,14 @@ func ask(ctx context.Context, model Model, request Request) (Answer, error) {
 			return Answer{}, ErrModelTimeout
 		case ctx.Err() != nil:
 			return Answer{}, ctx.Err() // the marketer left
-		case err != nil:
+		case errors.Is(err, ErrRefused):
+			return Answer{}, ErrRefused
+		}
+		if rejection, ok := errors.AsType[*Rejection](err); ok {
+			request.Rejected = rejection
+			continue
+		}
+		if err != nil {
 			return Answer{}, ErrModelFailed
 		}
 		answer, err := ParseAnswer(data, request.Cities)

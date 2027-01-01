@@ -91,6 +91,7 @@ func TestAudienceWithoutUsableAnswer(t *testing.T) {
 		{"failure", &fakeModel{err: errors.New("secret key, secret shoppers")}, http.StatusBadGateway, "model_failed", "the model failed"},
 		{"invalid", &fakeModel{answer: `{"answer":"secret"}`}, http.StatusBadGateway, "invalid_answer", "invalid answer twice"},
 		{"ignores the city", &fakeModel{answer: `{"answer":"everyone"}`}, http.StatusBadGateway, "invalid_answer", "invalid answer twice"},
+		{"refused", &fakeModel{err: segment.ErrRefused}, http.StatusUnprocessableEntity, "brief_refused", "the model refused the brief"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

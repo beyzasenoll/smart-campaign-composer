@@ -77,6 +77,21 @@ func TestProposeAsksOnceMoreAfterInvalidAnswer(t *testing.T) {
 	}
 }
 
+// The model itself can notice that its answer is unusable, for example because it was cut off.
+func TestProposeAsksOnceMoreAfterUnusableAnswer(t *testing.T) {
+	t.Parallel()
+
+	rejection := &segment.Rejection{Answer: []byte(`{"answer":"ru`), Reason: "cut off"}
+	model := &fakeModel{replies: []reply{{err: rejection}, {answer: everyone}}}
+	got, err := segment.Propose(t.Context(), connectWithThreePeople(t), model, brief, now)
+	if err != nil || got.Type != segment.AnswerEveryone {
+		t.Errorf("Propose = %+v, %v, want the second answer", got, err)
+	}
+	if len(model.requests) != 2 || !reflect.DeepEqual(model.requests[1].Rejected, rejection) {
+		t.Errorf("requests = %+v, want a second one with the rejection", model.requests)
+	}
+}
+
 // Our code can't judge what a brief means. But when it names a city that the audience ignores, the
 // message could reach far too many people. So the model has to say that the city isn't about the audience.
 func TestProposeChecksCitiesInTheBrief(t *testing.T) {
@@ -141,6 +156,7 @@ func TestProposeWithoutUsableAnswer(t *testing.T) {
 
 	conn := connectWithThreePeople(t)
 	failure := errors.New("POST /v1/messages: secret-key: secret shoppers")
+	unusable := &segment.Rejection{Answer: []byte("secret shoppers"), Reason: "secret"}
 	tests := []struct {
 		name         string
 		replies      []reply
@@ -150,6 +166,10 @@ func TestProposeWithoutUsableAnswer(t *testing.T) {
 		{"invalid twice", []reply{{answer: invalidAnswer}, {answer: invalidAnswer}}, segment.ErrInvalidAnswer, 2},
 		{"failure", []reply{{err: failure}}, segment.ErrModelFailed, 1},
 		{"invalid, then a failure", []reply{{answer: invalidAnswer}, {err: failure}}, segment.ErrModelFailed, 2},
+		{"refused", []reply{{err: segment.ErrRefused}}, segment.ErrRefused, 1},
+		{"invalid, then refused", []reply{{answer: invalidAnswer}, {err: segment.ErrRefused}}, segment.ErrRefused, 2},
+		{"refused with a reason", []reply{{err: fmt.Errorf("secret shoppers: %w", segment.ErrRefused)}}, segment.ErrRefused, 1},
+		{"unusable twice", []reply{{err: unusable}, {err: unusable}}, segment.ErrInvalidAnswer, 2},
 		{"failure with an answer", []reply{{answer: everyone, err: failure}}, segment.ErrModelFailed, 1},
 	}
 	for _, tt := range tests {
