@@ -163,13 +163,17 @@ Built in four steps, with a review after each.
   - doesn't follow instructions that are hidden in the brief
 
   (verified: `TestGradeDraft`, `TestDraftCases`, `TestRunDrafts`)
-- [ ] AC-31: 5 draft briefs ran once with the default model, and the user has seen the results and the cost,
+- [x] AC-31: 5 draft briefs ran once with the default model, and the user has seen the results and the cost,
   as in AC-15.
+  Ran on 2027-01-01: 5 right, all ready on the first try, for $0.0300. The full set would cost about $0.22.
+  One draft assumes something that our code can't notice, see "Known limitation" in D-20.
+  (verified: `backend/evals/results/drafts-2027-01-01-112223.json`, seen by the user)
 
 **Everything together**
-- [ ] AC-33: After `docker compose up --build` without a key, the example brief and the Turkish brief from
+- [x] AC-33: After `docker compose up --build` without a key, the example brief and the Turkish brief from
   milestone 02 lead to an audience, drafts and a successful edit in the browser. With a key, the example
   brief does too, using Claude.
+  (verified: in Docker with a browser, without a key and with Claude Sonnet 5.6)
 
 ## Optional for now
 

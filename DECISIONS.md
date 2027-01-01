@@ -616,3 +616,8 @@ pass it on.
 **Cost:** Ten briefs, each run once, can show a serious problem, but they don't prove that Claude is
 reliable. They also can't tell two models apart. We wrote them ourselves, so real marketers may phrase
 things differently.
+
+**Known limitation:** Claude can assume something that the brief doesn't say, and our code only notices
+numbers, links, codes and placeholders. In the first run, the brief only mentioned a "new winter collection",
+and the email said "refresh your wardrobe". That is wrong if the shop doesn't sell clothes. The draft was still
+graded "right". The marketer has to read every text, and should name the products in the brief.

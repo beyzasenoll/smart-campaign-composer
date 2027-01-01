@@ -9,8 +9,7 @@ Stack: Go backend, Vue.js frontend, Claude API.
 ## Status
 
 Milestones 01, `docs/specs/01-foundation.md`, and 02, `docs/specs/02-audience-rules.md`, are done.
-Milestone 03, `docs/specs/03-claude-audience-and-content.md`, is in progress: steps 1 to 3 of 4 are built.
-Editing the drafts is missing.
+Milestone 03, `docs/specs/03-claude-audience-and-content.md`, is built but not reviewed yet.
 
 The Go code is in `backend/`: so far the API with `/healthz`, `/readyz`, `GET /api/model`,
 `POST /api/audience`, `POST /api/drafts` and `POST /api/drafts/check`, the setup program that creates the
