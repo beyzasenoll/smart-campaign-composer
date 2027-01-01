@@ -15,7 +15,8 @@ const mockPause = 40 * time.Millisecond
 
 var (
 	// Every Turkish brief that the mock understands contains one of these. They see folded words.
-	turkishWords = whole(`musterilere|kullanicilara|sepetine|hatirlat|gonder|indirim(?:i)?|hatirlatmasi|yaz|olsun`)
+	turkishWords = whole(`musterilere|kullanicilara|sepetine|hatirlat|gonder|indirim(?:i)?|hatirlatmasi|yaz|olsun|` +
+		`oturan|yasayan|\pL+'?[dt][ae]ki`)
 
 	discountBefore = whole(`(\d+) (?:%|percent)`)
 	discountAfter  = whole(`% (\d+)`)

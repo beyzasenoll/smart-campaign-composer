@@ -58,7 +58,7 @@ Built in four steps, with a review after each.
   (verified: `TestProposeChecksCitiesInTheBrief`, `TestParseAnswerRejects`, `TestAudienceNamesOtherCities`,
   `AudienceFinder.test.ts`)
 - [x] AC-8: A city is recognized only as a whole word, or with a Turkish ending such as "İstanbul'da" or
-  "Bursalı". "Bursary" isn't Bursa.
+  "Bursalı", also several in a row as in "Ankaralılarımıza". "Bursary" isn't Bursa.
   (verified: `TestNamesCity`)
 - [x] AC-9: Invisible characters in a brief, such as a zero-width space, don't change the result. A brief
   that contains nothing else counts as empty.

@@ -21,17 +21,23 @@ func Fold(text string) string {
 	return plainLetters.Replace(text)
 }
 
-// What can follow the name of a city in Turkish, in folded letters: "Bursada", "Bursadakiler", "Bursaya",
-// "Bursanin", "Bursali", "Bursalilardan".
+// What can follow the name of a city in Turkish, in folded letters. The parts come in this order, and each one
+// is optional: "Bursa-li-lar-imiz-dan", "Bursa-miz-da-ki-ler-imiz-e", "Ankara-da-yken", "Ankara-li-ysaniz".
+//
+// An ending that is missing here is dangerous, because a model could ignore the city unnoticed. One that is too
+// many only makes the model answer again.
 const (
-	caseEnding    = `(?:n?[dt][ae]n?|[yn]?[aeiu]|n?[iu]n|y?l[ae])`
-	turkishEnding = `(?:(?:[dt][ae]ki|l[iu])(?:l[ae]r)?` + caseEnding + `?|` + caseEnding + `)`
+	possessive = `(?:[iu]?m(?:[iu]z)?|[iu]?n[iu]z)?`                                // my, our, your
+	caseEnding = `(?:n?[dt][ae]n?|[yn]?[aeiu]|n?[iu]n|y?l[ae]|c[ae])?`              // in, from, to, of, with
+	verbEnding = `(?:yken|ys[ae](?:[mk]|n(?:[iu]z)?)?|y[iu][mz]|s[iu]n(?:[iu]z)?)?` // while, if, am, are
+
+	turkishEnding = `(?:l[iu])?(?:l[ae]r)?` + possessive + `(?:[dt][ae]ki(?:l[ae]r)?` + possessive + `)?` + caseEnding + verbEnding
 )
 
 // namesCity reports whether a text contains the city as a word of its own, or with a Turkish ending.
 func namesCity(text, city string) bool {
 	words := strings.FieldsFunc(Fold(text), func(r rune) bool { return !unicode.IsLetter(r) })
-	pattern := regexp.MustCompile(`(?:^| )` + regexp.QuoteMeta(Fold(city)) + turkishEnding + `?(?: |$)`)
+	pattern := regexp.MustCompile(`(?:^| )` + regexp.QuoteMeta(Fold(city)) + turkishEnding + `(?: |$)`)
 	return pattern.MatchString(strings.Join(words, " "))
 }
 

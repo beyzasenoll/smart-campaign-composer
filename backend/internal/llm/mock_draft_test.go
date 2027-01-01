@@ -29,6 +29,10 @@ func TestMockWritesDraft(t *testing.T) {
 		{"Turkish", turkishBrief, true, "%30"},
 		{"Turkish in capital letters", "ANKARA'DAKİ MÜŞTERİLERE %25 İNDİRİM", true, "%25"},
 		{"Turkish without a discount", "Ankara'daki müşterilere hatırlat.", true, ""},
+		{"Turkish without a verb", "İstanbul'da oturan.", true, ""},
+		{"Turkish without a verb either", "Ankara'da yaşayan.", true, ""},
+		{"Turkish in one word", "Ankara'daki.", true, ""},
+		{"English with a Turkish letter", "Remind shoppers in İstanbul who abandoned their cart.", false, ""},
 		{"Turkish without accents", "Ankara'daki kullanicilara % 10 indirim", true, "%10"},
 	}
 	for _, tt := range tests {

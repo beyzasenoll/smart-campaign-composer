@@ -35,6 +35,21 @@ func TestNamesCity(t *testing.T) {
 		{"İzmirde", "Izmir", true},
 		{"İzmirlilere", "Izmir", true},
 
+		// "Our", "your", "if you are from" and "while you are in".
+		{"Ankaralılarımıza %20 indirim", "Ankara", true},
+		{"İstanbullularımıza indirim", "Istanbul", true},
+		{"Bursalılarımızdan", "Bursa", true},
+		{"Bursamızda yeni mağaza", "Bursa", true},
+		{"Bursamızdaki müşteriler", "Bursa", true},
+		{"Bursamızdakilerimize", "Bursa", true},
+		{"Bursanızda", "Bursa", true},
+		{"Bursadakilerimize", "Bursa", true},
+		{"canım İstanbulumda", "Istanbul", true},
+		{"Ankaradayken uğrayın", "Ankara", true},
+		{"Ankaralıysanız", "Ankara", true},
+		{"Ankaradaysanız", "Ankara", true},
+		{"Bursalılarla", "Bursa", true},
+
 		// Other words.
 		{"Bursary for students", "Bursa", false},
 		{"Bursaries", "Bursa", false},
