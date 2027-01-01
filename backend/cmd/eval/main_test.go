@@ -20,7 +20,7 @@ func TestRunNeedsKey(t *testing.T) {
 		folder := t.TempDir()
 		// Without a database address, going any further would give another error.
 		getenv := func(name string) string { return map[string]string{"ANTHROPIC_API_KEY": key}[name] }
-		if err := run(t.Context(), getenv, &out, folder); !errors.Is(err, errNoKey) {
+		if err := run(t.Context(), []string{"drafts"}, getenv, &out, folder); !errors.Is(err, errNoKey) {
 			t.Errorf("key %q: error = %v, want %v", key, err, errNoKey)
 		}
 		files, err := os.ReadDir(folder)
@@ -30,12 +30,24 @@ func TestRunNeedsKey(t *testing.T) {
 	}
 }
 
+func TestRunNeedsSet(t *testing.T) {
+	t.Parallel()
+
+	getenv := func(name string) string { return map[string]string{"ANTHROPIC_API_KEY": "planted-key"}[name] }
+	for _, args := range [][]string{nil, {""}, {"all"}, {"drafts", "audience"}} {
+		var out bytes.Buffer
+		if err := run(t.Context(), args, getenv, &out, t.TempDir()); !errors.Is(err, errNoSet) || out.Len() > 0 {
+			t.Errorf("arguments %q: error = %v and output %q, want %v", args, err, &out, errNoSet)
+		}
+	}
+}
+
 func TestSave(t *testing.T) {
 	t.Parallel()
 
 	cost := 0.005
 	report := evals.Report{
-		Date: time.Date(2027, 1, 1, 12, 30, 5, 0, time.UTC), Model: "claude-sonnet-5-6", Effort: "medium", PromptVersion: "12345678",
+		Kind: evals.Drafts, Date: time.Date(2027, 1, 1, 12, 30, 5, 0, time.UTC), Model: "claude-sonnet-5-6", Effort: "medium", PromptVersion: "12345678",
 		Results: []evals.Result{{Name: "a", Brief: "b", Grade: evals.Right, Requests: []evals.Request{
 			{Answer: "c", StopReason: "end_turn", InputTokens: 1, OutputTokens: 2, CostUSD: &cost, Seconds: 1.5},
 		}}},
@@ -44,7 +56,7 @@ func TestSave(t *testing.T) {
 	if err := save(report, &bytes.Buffer{}, folder); err != nil {
 		t.Fatalf("save: %v", err)
 	}
-	data, err := os.ReadFile(filepath.Join(folder, "audience-2027-01-01-123005.json"))
+	data, err := os.ReadFile(filepath.Join(folder, "drafts-2027-01-01-123005.json"))
 	if err != nil {
 		t.Fatalf("read the report: %v", err)
 	}

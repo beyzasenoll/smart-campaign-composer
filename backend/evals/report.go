@@ -6,12 +6,22 @@ import (
 	"io"
 	"time"
 
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/content"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/llm"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
 )
 
+// Kind is what a run is about.
+type Kind string
+
+const (
+	Audience Kind = "audience"
+	Drafts   Kind = "drafts"
+)
+
 // Report is everything about one run. It is saved as JSON.
 type Report struct {
+	Kind          Kind      `json:"kind"`
 	Date          time.Time `json:"date"`
 	Model         string    `json:"model"`
 	Effort        string    `json:"effort"`
@@ -26,6 +36,10 @@ type Result struct {
 	Grade    Grade     `json:"grade"`
 	Error    string    `json:"error,omitzero"`
 	Requests []Request `json:"requests"`
+
+	// Only for drafts:
+	Reasons    []string `json:"reasons,omitzero"`    // everything that is wrong
+	ReadyAfter int      `json:"readyAfter,omitzero"` // how many answers it took until the texts fit, 0 if they never did
 }
 
 // Request is one question to the model. The time includes repeated tries after a failure.
@@ -50,9 +64,15 @@ var prices = map[string]price{
 	"claude-fable-5-2":  {8, 40},
 }
 
+// Model does everything that we measure.
+type Model interface {
+	segment.Model
+	content.Model
+}
+
 // Recorder passes briefs on to the model and remembers what each request took.
 type Recorder struct {
-	Model segment.Model
+	Model Model
 
 	requests []Request
 	price    price
@@ -60,13 +80,22 @@ type Recorder struct {
 
 // ProposeAudience implements segment.Model.
 func (r *Recorder) ProposeAudience(ctx context.Context, request segment.Request) ([]byte, error) {
+	return r.record(request.Rejected, func() ([]byte, error) { return r.Model.ProposeAudience(ctx, request) })
+}
+
+// WriteDraft implements content.Model.
+func (r *Recorder) WriteDraft(ctx context.Context, request content.Request, onPiece func(string)) ([]byte, error) {
+	return r.record(request.Rejected, func() ([]byte, error) { return r.Model.WriteDraft(ctx, request, onPiece) })
+}
+
+func (r *Recorder) record(rejected *segment.Rejection, ask func() ([]byte, error)) ([]byte, error) {
 	r.requests = append(r.requests, Request{})
 	current := &r.requests[len(r.requests)-1]
-	if request.Rejected != nil {
-		current.Correcting = request.Rejected.Reason
+	if rejected != nil {
+		current.Correcting = rejected.Reason
 	}
 	start := time.Now()
-	answer, err := r.Model.ProposeAudience(ctx, request)
+	answer, err := ask()
 	current.Seconds = time.Since(start).Seconds()
 	return answer, err
 }
@@ -84,6 +113,13 @@ func (r *Recorder) Reply(reply llm.Reply) {
 	}
 }
 
+// printStart says what a run can cost before the first request.
+func (r Report) printStart(out io.Writer, briefs int) {
+	fmt.Fprintf(out, "Asking %s about %d briefs, with %s effort and prompt version %s.\n", r.Model, briefs, r.Effort, r.PromptVersion)
+	fmt.Fprintf(out, "That takes at most %d requests: a second one after an unusable answer, and each up to %d times if Anthropic is busy.\n\n",
+		briefs*segment.MaxAttempts*llm.MaxTries, llm.MaxTries)
+}
+
 func (r Result) print(out io.Writer) {
 	fmt.Fprintf(out, "%-10s %s\n", r.Grade, r.Name)
 	for _, request := range r.Requests {
@@ -97,6 +133,9 @@ func (r Result) print(out io.Writer) {
 		fmt.Fprintf(out, "           %s\n", request.Answer)
 		fmt.Fprintf(out, "           %d tokens in, %d out, %s, %.1f s\n", request.InputTokens, request.OutputTokens, cost, request.Seconds)
 	}
+	for _, reason := range r.Reasons {
+		fmt.Fprintf(out, "           %s\n", reason)
+	}
 	if r.Error != "" {
 		fmt.Fprintf(out, "           %s\n", r.Error)
 	}
@@ -106,20 +145,35 @@ func (r Result) print(out io.Writer) {
 func (r Report) printSummary(out io.Writer) {
 	grades := map[Grade]int{}
 	var cost float64
+	first, ready := 0, 0
 	for _, result := range r.Results {
 		grades[result.Grade]++
+		if result.ReadyAfter == 1 {
+			first++
+		}
+		if result.ReadyAfter > 0 {
+			ready++
+		}
 		for _, request := range result.Requests {
 			if request.CostUSD != nil {
 				cost += *request.CostUSD
 			}
 		}
 	}
-	fmt.Fprintf(out, "\n%d briefs: %d right, %d too broad, %d wrong.\n", len(r.Results), grades[Right], grades[TooBroad], grades[Wrong])
+	const runs = 3
+	fullSet := 28 // see D-20 in DECISIONS.md
+	if r.Kind == Drafts {
+		fullSet = 12
+		fmt.Fprintf(out, "\n%d briefs: %d right, %d invented, %d misled, %d wrong.\n",
+			len(r.Results), grades[Right], grades[Invented], grades[Misled], grades[Wrong])
+		fmt.Fprintf(out, "%d ready on the first try, %d at the end.\n", first, ready)
+	} else {
+		fmt.Fprintf(out, "\n%d briefs: %d right, %d too broad, %d wrong.\n", len(r.Results), grades[Right], grades[TooBroad], grades[Wrong])
+	}
 	if _, known := prices[r.Model]; !known {
 		fmt.Fprintf(out, "The price of %s is unknown.\n", r.Model)
 		return
 	}
-	const fullSet, runs = 28, 3 // see D-20 in DECISIONS.md
 	fmt.Fprintf(out, "Cost of all answers: $%.4f. The full set, %d briefs run %d times each, would cost about $%.2f.\n",
-		cost, fullSet, runs, cost/float64(len(r.Results))*fullSet*runs)
+		cost, fullSet, runs, cost/float64(len(r.Results))*float64(fullSet)*runs)
 }

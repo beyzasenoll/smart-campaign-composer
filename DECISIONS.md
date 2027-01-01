@@ -600,8 +600,11 @@ pass it on.
   fake data. Drafts are checked for limits, variables, language, the discount, and facts that aren't in the
   brief. Rating the tone of a few by hand is optional.
 - The targets are in `docs/specs/03-claude-audience-and-content.md`, set before the first run.
-- `make eval` is separate from `make test` and costs money. A person approves every run. It uses a new
-  database each time, because nobody in old fake data has a cart from the last 30 days.
+- `make eval` is separate from `make test` and costs money. A person approves every run and has to name the
+  set, so nobody pays for the wrong one by accident. It uses a new database each time, because nobody in old
+  fake data has a cart from the last 30 days.
+- The draft briefs come with a fixed audience, so a run pays only for the texts. Code can't notice a fact
+  that is invented in words, such as "only today". A person has to read the texts for that.
 - Results are saved with the model, prompt version, tokens, cost and time. The prompt version is calculated
   from the instructions and the schema, so nobody can forget to change it.
 

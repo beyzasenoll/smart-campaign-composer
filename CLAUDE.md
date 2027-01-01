@@ -24,8 +24,9 @@ API key. It also shows the system status.
   `--build`, code changes are ignored. `docker compose down -v` also deletes the data.
 - `make test` runs all tests in Docker, and every part even if another one fails. `make test-go`,
   `make test-page` and `make test-export` run one part. The containers are defined in `compose.test.yaml`.
-- `make eval` asks the real Claude about the eval briefs and saves the results in `backend/evals/results/`.
-  It costs money, so ask the user first. The containers are defined in `compose.eval.yaml`.
+- `make eval SET=audience` or `SET=drafts` asks the real Claude about 5 briefs and saves the results in
+  `backend/evals/results/`. It costs money, so ask the user first. The containers are defined in
+  `compose.eval.yaml`.
 - `ANTHROPIC_API_KEY= docker compose up --build` uses the mock even if `.env` contains a key.
 - `npm run dev` in `frontend/` serves the page on port 3000 and passes requests on to an API on port 8080.
 - `make export-sessions` copies redacted transcripts to `ai-sessions/`.

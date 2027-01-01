@@ -143,13 +143,22 @@ func newRejection(r *segment.Rejection) *rejection {
 	return &rejection{string(r.Answer), r.Reason}
 }
 
-// AudiencePromptVersion changes whenever our instructions or the schema change.
+// AudiencePromptVersion changes whenever our instructions or the schema for audiences change.
 func AudiencePromptVersion() (string, error) {
-	schema, err := json.Marshal(segment.AnswerSchema(nil), json.Deterministic(true))
+	return promptVersion(audienceInstructions, segment.AnswerSchema(nil))
+}
+
+// DraftPromptVersion is the same for drafts.
+func DraftPromptVersion() (string, error) {
+	return promptVersion(draftInstructions, content.DraftSchema())
+}
+
+func promptVersion(instructions string, schema map[string]any) (string, error) {
+	data, err := json.Marshal(schema, json.Deterministic(true))
 	if err != nil {
 		return "", fmt.Errorf("write the schema: %w", err)
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(append([]byte(audienceInstructions), schema...)))[:8], nil
+	return fmt.Sprintf("%x", sha256.Sum256(append([]byte(instructions), data...)))[:8], nil
 }
 
 // params returns a request with the input as JSON. In JSON, no text can end its own value, so the brief can't

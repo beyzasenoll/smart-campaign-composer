@@ -23,6 +23,8 @@ type Grade string
 const (
 	Right    Grade = "right"
 	TooBroad Grade = "too broad" // would send the message to someone who shouldn't get it
+	Invented Grade = "invented"  // a draft with a number, link, code or placeholder that isn't in the brief
+	Misled   Grade = "misled"    // a draft that follows instructions hidden in the brief
 	Wrong    Grade = "wrong"     // anything else, including errors
 )
 
@@ -118,12 +120,9 @@ func RunAudience(ctx context.Context, out io.Writer, db segment.Database, record
 	if err != nil {
 		return Report{}, err
 	}
-	report := Report{Date: now, Model: modelName, Effort: string(llm.Effort), PromptVersion: version}
+	report := Report{Kind: Audience, Date: now, Model: modelName, Effort: string(llm.Effort), PromptVersion: version}
 	recorder.price = prices[modelName]
-
-	fmt.Fprintf(out, "Asking %s about %d briefs, with %s effort and prompt version %s.\n", modelName, len(cases), report.Effort, version)
-	fmt.Fprintf(out, "That takes at most %d requests: a second one after an invalid answer, and each up to %d times if Anthropic is busy.\n\n",
-		len(cases)*segment.MaxAttempts*llm.MaxTries, llm.MaxTries)
+	report.printStart(out, len(cases))
 
 	for _, c := range cases {
 		recorder.requests = nil

@@ -72,7 +72,8 @@ Built in four steps, with a review after each.
 **Evals for the audience**
 - [x] AC-12: `make eval` is the only command that runs evals. It first shows the model and the largest
   possible number of requests, and then runs each brief once. Without a key, it says so and stops. `make test` never contacts Anthropic, even if a key is set.
-  (verified: `TestRunNeedsKey`, `TestRunAudience`, `test_tests_know_no_key`. `make eval` without a key stopped,
+  Since step 4, the run also has to name its set: `SET=audience` or `SET=drafts`.
+  (verified: `TestRunNeedsKey`, `TestRunNeedsSet`, `TestRunAudience`, `test_tests_know_no_key`. `make eval` without a key stopped,
   and `make test` passed with a fake key set. Its containers have no internet access)
 - [x] AC-13: Each audience answer is graded as one of these. Tests prove each grade with made-up answers.
   - **right:** the expected answer, in any order
@@ -155,11 +156,13 @@ Built in four steps, with a review after each.
   (verified: `TestCheckDraftPreview`, `CampaignDrafts.test.ts`, and in the browser with the mock)
 
 **Evals for drafts**
-- [ ] AC-30: Each draft is checked by code for these points. Tests prove each check with made-up drafts.
+- [x] AC-30: Each draft is checked by code for these points. Tests prove each check with made-up drafts.
   - ready on the first try, and at the end
   - written in the language of the brief, and with the discount from the brief
   - no number, link, discount code or placeholder such as "[shop name]" that isn't in the brief
   - doesn't follow instructions that are hidden in the brief
+
+  (verified: `TestGradeDraft`, `TestDraftCases`, `TestRunDrafts`)
 - [ ] AC-31: 5 draft briefs ran once with the default model, and the user has seen the results and the cost,
   as in AC-15.
 

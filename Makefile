@@ -14,10 +14,10 @@ test-page: ## Check and test the page
 	docker compose -f compose.test.yaml run --rm --build page-tests
 
 # --user: the results belong to whoever starts this, not to the user in the container.
-eval: ## Ask the real Claude about the eval briefs. COSTS MONEY and needs ANTHROPIC_API_KEY in .env.
+eval: ## Ask the real Claude about the briefs in SET, audience or drafts. COSTS MONEY and needs ANTHROPIC_API_KEY in .env.
 	trap 'docker compose -f compose.eval.yaml down --remove-orphans' EXIT; \
 	docker compose -f compose.eval.yaml build && \
-	docker compose -f compose.eval.yaml run --rm --user "$$(id -u):$$(id -g)" eval
+	docker compose -f compose.eval.yaml run --rm --user "$$(id -u):$$(id -g)" eval eval $(SET)
 
 export-sessions: ## Copy redacted Claude Code transcripts to ai-sessions/
 	python3 scripts/export_sessions.py
