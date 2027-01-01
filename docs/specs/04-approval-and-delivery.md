@@ -61,8 +61,8 @@ Built in three steps, with a review after each.
   Another 4xx fails at once.
   (verified: `TestResults`, `TestWaitsGrow`, `TestWaitAfter`, `TestNoHiddenRepeats`, `TestRepeatsComeFirst`)
 - [x] AC-12: After a 429, no worker uses that channel until `Retry-After` is over, in both formats. The other channel goes
-  on. If the header is missing or unreadable, the usual wait applies.
-  (verified: `TestThrottled`, `TestParseRetryAfter`)
+  on. If the header is missing or unreadable, the usual wait applies. The message itself never waits less than usual.
+  (verified: `TestThrottled`, `TestThrottledMessagesWaitLonger`, `TestRetryAfterWithAnotherClock`, `TestParseRetryAfter`)
 - [x] AC-13: A message gets at most 8 requests, and 429s count. Then it is "failed", or "unknown" if one of them may have
   been accepted.
   (verified: `TestResults`, `TestThrottled`, `TestProviderIsDown`, `TestTakeover`)
@@ -113,7 +113,8 @@ Built in three steps, with a review after each.
 | A worker reports a result after another one has taken over | AC-9, AC-14: "sent" is never replaced |
 | Consent is withdrawn after a request with an unknown outcome | AC-10, AC-13: not repeated, and ends as "unknown" |
 | A shorter `Retry-After` arrives during a longer pause | AC-12: the longer one counts |
-| `Retry-After` is a date in the past | AC-12: no pause |
+| `Retry-After` is 0 or a date in the past | AC-12: no pause for the channel, and the usual wait for the message |
+| The clocks of the provider and the worker differ | AC-12: a date counts from the time on the provider's clock |
 | Campaigns run at the same time | AC-15: they share the limit |
 | No worker is running | AC-18: the messages stay "waiting" |
 

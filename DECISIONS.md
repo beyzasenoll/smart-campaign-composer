@@ -664,6 +664,9 @@ browser can't be trusted to say what that was.
   seconds, each changed a little at random so that messages don't all return together. That is about 2 minutes.
 - HTTP 429 also uses up one of the 8. It pauses the whole channel, so only the few requests already on their way
   are affected, and all other messages wait without losing an attempt.
+- The pause is as long as `Retry-After` says, but a message never waits less than its usual time. With
+  `Retry-After: 0`, the channel goes on at once. Repeating the message at once too could use up its 8 requests in
+  a moment. A date is compared with the `Date` of the same answer, because the provider's clock can differ from ours.
 - A request is cancelled after 5 seconds. A claim on a message expires after 30.
 - Repeats that are due go before messages that were never sent. Otherwise they would wait until a big campaign has
   sent everything else, which took up to 30 seconds longer in a test with 6,000 messages.

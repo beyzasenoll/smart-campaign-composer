@@ -491,6 +491,70 @@ func TestThrottled(t *testing.T) {
 	})
 }
 
+// The provider may allow the next request at once. But a message that is repeated without a wait would use up all its
+// requests in a moment.
+func TestThrottledMessagesWaitLonger(t *testing.T) {
+	t.Parallel()
+
+	timing := quick
+	timing.FirstWait, timing.LongestWait = 100*time.Millisecond, 400*time.Millisecond
+	for name, header := range map[string]string{"zero": "0", "date in the past": "Mon, 01 Jan 2001 00:00:00 GMT"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := newQueue(t, 1, "sms")
+			provider := newProvider(t, answers(slices.Repeat([]http.HandlerFunc{func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", header)
+				w.WriteHeader(http.StatusTooManyRequests)
+			}}, 4)...))
+			startWorker(t, db, "a", provider.URL, timing)
+			waitUntilDone(t, db)
+			if n := number(t, db, `
+				SELECT count(*) FROM channels WHERE paused_until > (SELECT max(finished_at) FROM attempts WHERE result = 'throttled')`); n != 0 {
+				t.Error("the channel was paused too, want that only the message waits")
+			}
+			requests := provider.got()
+			for i, want := range []time.Duration{100, 200, 400, 400} {
+				want *= time.Millisecond
+				if wait := requests[i+1].at.Sub(requests[i].at); wait < want*8/10-time.Millisecond {
+					t.Errorf("wait %d = %v, want about %v", i+1, wait, want)
+				}
+			}
+			if got, want := history(t, db, 1, "sms"), "sent:"+strings.Repeat(" throttled", 4)+" accepted"; got != want {
+				t.Errorf("history = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Only the provider's own clock says how long it is until a date.
+func TestRetryAfterWithAnotherClock(t *testing.T) {
+	t.Parallel()
+
+	for name, difference := range map[string]time.Duration{"ahead of ours": time.Hour, "behind ours": -time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := newQueue(t, 1, "sms")
+			provider := newProvider(t, answers(func(w http.ResponseWriter, _ *http.Request) {
+				now := time.Now().Add(difference).UTC()
+				w.Header().Set("Date", now.Format(http.TimeFormat))
+				w.Header().Set("Retry-After", now.Add(time.Second).Format(http.TimeFormat))
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			startWorker(t, db, "a", provider.URL, quick)
+			waitUntil(t, "the 429 is saved", func() bool {
+				return number(t, db, "SELECT count(*) FROM attempts WHERE result = 'throttled'") == 1
+			})
+			if pause := pause(t, db); pause != time.Second {
+				t.Fatalf("the channel was paused for %v, want 1s", pause)
+			}
+			waitUntilDone(t, db)
+			if requests := provider.got(); requests[1].at.Sub(requests[0].at) < time.Second {
+				t.Errorf("the repeat came after %v, want 1s", requests[1].at.Sub(requests[0].at))
+			}
+		})
+	}
+}
+
 func TestConsent(t *testing.T) {
 	t.Parallel()
 

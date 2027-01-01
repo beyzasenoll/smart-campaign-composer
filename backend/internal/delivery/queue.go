@@ -143,16 +143,16 @@ func giveUp(ctx context.Context, tx pgx.Tx, id int64, status string) error {
 }
 
 // finish saves the result of a request. If the message isn't done, it is due again after the wait. After HTTP 429,
-// the whole channel waits that long.
+// nothing is sent on the channel during the pause.
 //
 // Waits count from now(), the start of the transaction, because that is right after the answer.
 //
 // The result can be late, after another worker has taken over. Then it only counts if the message was accepted.
-func (q queue) finish(ctx context.Context, channel string, m message, result result, statusCode int, wait time.Duration) error {
+func (q queue) finish(ctx context.Context, channel string, m message, answer answer, wait, pause time.Duration) error {
 	return q.change(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if result == throttled {
+		if answer.result == throttled {
 			if _, err := tx.Exec(ctx, "UPDATE channels SET paused_until = greatest(paused_until, now() + $2::interval) WHERE name = $1",
-				channel, wait); err != nil {
+				channel, pause); err != nil {
 				return fmt.Errorf("pause channel: %w", err)
 			}
 		}
@@ -163,16 +163,16 @@ func (q queue) finish(ctx context.Context, channel string, m message, result res
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE attempts SET result = $3, status_code = nullif($4, 0), finished_at = now()
-			WHERE message_id = $1 AND number = $2`, m.ID, m.Attempt, string(result), statusCode); err != nil {
+			WHERE message_id = $1 AND number = $2`, m.ID, m.Attempt, string(answer.result), answer.statusCode); err != nil {
 			return fmt.Errorf("save result: %w", err)
 		}
 		switch {
-		case result == accepted:
+		case answer.result == accepted:
 			if _, err := tx.Exec(ctx, "UPDATE messages SET status = 'sent' WHERE id = $1", m.ID); err != nil {
 				return fmt.Errorf("save sent message: %w", err)
 			}
 		case !current:
-		case result == rejected || m.Attempt >= maxAttempts:
+		case answer.result == rejected || m.Attempt >= maxAttempts:
 			return giveUp(ctx, tx, m.ID, "failed")
 		default:
 			if _, err := tx.Exec(ctx, "UPDATE messages SET next_attempt_at = now() + $2::interval WHERE id = $1", m.ID, wait); err != nil {
