@@ -17,12 +17,15 @@ import (
 // readyTimeout is how long /readyz waits for the database.
 const readyTimeout = time.Second
 
-// NewHandler returns the handler for all API routes.
-func NewHandler(db *pgxpool.Pool, model segment.Model, logger *slog.Logger) http.Handler {
+// NewHandler returns the handler for all API routes. The name is the one of the Claude model, or empty for
+// the mock.
+func NewHandler(db *pgxpool.Pool, model segment.Model, modelName string, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	mux.HandleFunc("GET /readyz", handleReadyz(db, logger))
-	mux.HandleFunc("POST /api/audience", handleAudience(db, model, logger))
+	reader := newReader(modelName)
+	mux.HandleFunc("GET /api/model", handleModel(reader))
+	mux.HandleFunc("POST /api/audience", handleAudience(db, model, reader, logger))
 	return mux
 }
 
@@ -49,6 +52,24 @@ func handleReadyz(db *pgxpool.Pool, logger *slog.Logger) http.HandlerFunc {
 		}
 		writeStatus(w, http.StatusOK, "ok")
 	}
+}
+
+// handleModel says who reads the briefs, so that the marketer knows it before sending one.
+func handleModel(reader reader) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, reader) }
+}
+
+// reader says who reads the briefs. The page sends it back with each brief, see readBrief.
+type reader struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitzero"` // empty for the mock
+}
+
+func newReader(modelName string) reader {
+	if modelName == "" {
+		return reader{Provider: "mock"}
+	}
+	return reader{"claude", modelName}
 }
 
 func writeStatus(w http.ResponseWriter, code int, status string) {

@@ -1,3 +1,5 @@
+import type { Model } from './useModel'
+
 export interface Numbers {
   matching: number
   reachable: number
@@ -14,6 +16,7 @@ export type Answer =
 const answers = ['rule', 'everyone', 'unsupported', 'no_audience']
 
 const apiErrors = [
+  'model_changed',
   'brief_refused',
   'model_failed',
   'invalid_answer',
@@ -28,15 +31,16 @@ export interface Failure {
 }
 
 /**
- * Asks the API who a brief is for. It never fails: every problem on the way to the API counts as
+ * Asks the API who a brief is for. The reader is the model that the marketer sees. If it isn't the right one
+ * anymore, the API refuses the brief. This function never fails: every problem on the way to the API counts as
  * "unreachable", and so does canceling through the signal.
  */
-export async function askAudience(brief: string, signal: AbortSignal): Promise<Answer | Failure> {
+export async function askAudience(brief: string, reader: Model, signal: AbortSignal): Promise<Answer | Failure> {
   try {
     const response = await fetch('/api/audience', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ brief }),
+      body: JSON.stringify({ brief, reader }),
       signal,
     })
     // The status code alone isn't enough, because a web server in front of the API uses the same ones.

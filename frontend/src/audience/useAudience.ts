@@ -1,5 +1,6 @@
 import { onUnmounted, readonly, ref, shallowReadonly, shallowRef, watch, type Ref } from 'vue'
 import { askAudience, type Answer, type Failure } from './askAudience'
+import type { Model } from './useModel'
 
 // Longer than the API takes at most, which is 30 seconds.
 const timeout = 35_000
@@ -10,7 +11,7 @@ export function useAudience(brief: Ref<string>) {
   const waiting = ref(false)
   let request: AbortController | undefined
 
-  async function send() {
+  async function send(reader: Model) {
     if (waiting.value) return
     const controller = new AbortController()
     request = controller
@@ -18,7 +19,7 @@ export function useAudience(brief: Ref<string>) {
     waiting.value = true
 
     const timer = setTimeout(() => controller.abort(), timeout)
-    const answer = await askAudience(brief.value, controller.signal)
+    const answer = await askAudience(brief.value, reader, controller.signal)
     clearTimeout(timer)
     if (request !== controller) return // the brief has changed in the meantime
 

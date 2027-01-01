@@ -48,6 +48,19 @@ func TestReadyzCanceledByClient(t *testing.T) {
 	}
 }
 
+// The page tells the marketer who will read the brief.
+func TestModelInfo(t *testing.T) {
+	t.Parallel()
+
+	for name, want := range map[string]string{
+		"":                  `{"provider":"mock"}`,
+		"claude-sonnet-5-6": `{"provider":"claude","model":"claude-sonnet-5-6"}`,
+	} {
+		handler := api.NewHandler(newPool(t, downURL), nil, name, slog.New(slog.DiscardHandler))
+		checkResponse(t, get(handler, "/api/model"), http.StatusOK, want)
+	}
+}
+
 func TestUnsupportedRequests(t *testing.T) {
 	t.Parallel()
 
@@ -95,7 +108,7 @@ func newHandlerWithModel(t *testing.T, databaseURL string, model segment.Model) 
 
 func newHandlerForPoolAndModel(db *pgxpool.Pool, model segment.Model) (http.Handler, *bytes.Buffer) {
 	var log bytes.Buffer
-	return api.NewHandler(db, model, slog.New(slog.NewTextHandler(&log, nil))), &log
+	return api.NewHandler(db, model, "", slog.New(slog.NewTextHandler(&log, nil))), &log
 }
 
 func newPool(t *testing.T, databaseURL string) *pgxpool.Pool {

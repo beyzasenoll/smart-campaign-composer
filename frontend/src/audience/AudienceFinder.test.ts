@@ -11,13 +11,16 @@ const rule = {
 }
 const noNumbers = { matching: 0, reachable: 0, bySms: 0, byEmail: 0 }
 
+// Answers every request except the one for the model, which the page sends by itself.
 const fetchMock = vi.fn()
+const modelMock = vi.fn()
 let page: VueWrapper
 
-beforeEach(() => {
+beforeEach(async () => {
   fetchMock.mockReset()
-  vi.stubGlobal('fetch', fetchMock)
-  page = mount(AudienceFinder)
+  modelMock.mockReset().mockImplementation(() => answer(200, { provider: 'mock' }))
+  vi.stubGlobal('fetch', (url: string, options: RequestInit) => (url === '/api/model' ? modelMock : fetchMock)(url, options))
+  await open()
 })
 
 afterEach(() => {
@@ -33,7 +36,7 @@ test('sends the brief to the API', async () => {
   const [url, options] = fetchMock.mock.calls[0]!
   expect(url).toBe('/api/audience')
   expect(options.method).toBe('POST')
-  expect(JSON.parse(options.body)).toEqual({ brief: 'Remind "everyone"' })
+  expect(JSON.parse(options.body)).toEqual({ brief: 'Remind "everyone"', reader: { provider: 'mock' } })
 })
 
 describe('shows the audience', () => {
@@ -215,9 +218,78 @@ test.each([
   expect(page.text()).toContain(`${[...brief].length.toLocaleString('en-US')} / 2,000`)
 })
 
-test('says that a mock model is in use', () => {
-  expect(page.text()).toMatch(/mock model/i)
-  expect(page.text()).toMatch(/only simple wording/i)
+describe('before sending, says who will answer', () => {
+  const claude = () => answer(200, { provider: 'claude', model: 'claude-opus-5-6' })
+
+  test('the mock', () => {
+    expect(note()).toMatch(/mock model/i)
+    expect(note()).toMatch(/only simple wording/i)
+    expect(note()).not.toContain('Anthropic')
+  })
+
+  test('or Claude, which means that the brief is sent to Anthropic', async () => {
+    modelMock.mockImplementation(claude)
+    await reopen()
+    expect(note()).toContain('claude-opus-5-6')
+    expect(note()).toContain('sent to Anthropic')
+    expect(note()).not.toMatch(/mock/i)
+  })
+
+  // The API refuses a brief if it has another model than the page showed.
+  test('and says so when the model has changed since then', async () => {
+    fetchMock.mockImplementation(() => answer(409, { error: 'model_changed' }))
+    modelMock.mockImplementation(claude)
+    await send('Remind everyone.')
+    expect(note()).toContain('claude-opus-5-6')
+    expect(result()).toContain('changed')
+    expect(result()).toContain('has not been read')
+    expectNoNumbers()
+
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await page.find('form').trigger('submit')
+    await flushPromises()
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body).reader).toEqual({ provider: 'claude', model: 'claude-opus-5-6' })
+    expect(shownNumbers()['People who match']).toBe('1,496')
+  })
+
+  test.each([
+    ['there is no connection', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['the web server reports an error', () => html(502)],
+    ['another page answers', () => html(200)],
+    ['the provider is unknown', () => answer(200, { provider: 'other' })],
+    ['the model has no name', () => answer(200, { provider: 'claude' })],
+    ['there is no answer', noAnswer],
+  ])('and nothing can be sent while it is unknown, because %s', async (_name, reply) => {
+    vi.useFakeTimers()
+    modelMock.mockImplementation(reply)
+    await reopen()
+    await page.find('textarea').setValue('Remind everyone.')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(note()).toMatch(/which model/i)
+    expect(button().disabled).toBe(true)
+    await page.find('form').trigger('submit')
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    modelMock.mockImplementation(claude)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(note()).toContain('claude-opus-5-6')
+    expect(button().disabled).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  test.each([
+    ['while it asks', noAnswer, 0],
+    ['before it asks again', () => html(502), 1_000],
+  ])('and stops asking when it is removed from the page %s', async (_name, reply, after) => {
+    vi.useFakeTimers()
+    modelMock.mockReset().mockImplementation(reply)
+    await reopen()
+    await vi.advanceTimersByTimeAsync(after)
+    page.unmount()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(modelMock).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })
 
 // A Go test sends these briefs to the mock.
@@ -227,6 +299,21 @@ test('shows only example briefs from the shared file', async () => {
   await send()
   expect(page.findAll('.examples li').map((example) => example.text())).toEqual(exampleBriefs.examples)
 })
+
+async function open() {
+  page = mount(AudienceFinder)
+  await flushPromises()
+}
+
+async function reopen() {
+  page.unmount()
+  await open()
+}
+
+/** What is above the form. */
+function note() {
+  return page.find('.model-note').text()
+}
 
 async function send(brief = 'Remind customers in Istanbul.') {
   await page.find('textarea').setValue(brief)

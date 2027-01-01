@@ -59,7 +59,7 @@ func TestAudienceAnswers(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			handler, log := newHandlerWithModel(t, databaseURL, llm.Mock{})
-			checkResponse(t, postAudience(handler, `{"brief":"`+tt.brief+`"}`), http.StatusOK, tt.want)
+			checkResponse(t, postAudience(handler, `{"reader":{"provider":"mock"},"brief":"`+tt.brief+`"}`), http.StatusOK, tt.want)
 			if log.Len() > 0 {
 				t.Errorf("log = %q, want nothing", log)
 			}
@@ -73,7 +73,7 @@ func TestAudienceNamesOtherCities(t *testing.T) {
 
 	model := &fakeModel{answer: `{"answer":"everyone","other_cities":["Istanbul"]}`}
 	handler, _ := newHandlerWithModel(t, newShop(t), model)
-	checkResponse(t, postAudience(handler, `{"brief":"Tell everyone about our new shop in Istanbul."}`), http.StatusOK,
+	checkResponse(t, postAudience(handler, `{"reader":{"provider":"mock"},"brief":"Tell everyone about our new shop in Istanbul."}`), http.StatusOK,
 		`{"answer":"everyone","otherCities":["Istanbul"],"audience":{"matching":3,"reachable":2,"bySms":1,"byEmail":1}}`)
 }
 
@@ -97,7 +97,7 @@ func TestAudienceWithoutUsableAnswer(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			handler, log := newHandlerWithModel(t, databaseURL, tt.model)
-			checkResponse(t, postAudience(handler, `{"brief":"secret shoppers in Istanbul"}`), tt.wantStatus, `{"error":"`+tt.want+`"}`)
+			checkResponse(t, postAudience(handler, `{"reader":{"provider":"mock"},"brief":"secret shoppers in Istanbul"}`), tt.wantStatus, `{"error":"`+tt.want+`"}`)
 			checkLog(t, log, tt.wantLog)
 			if strings.Contains(log.String(), "secret") {
 				t.Errorf("log = %q, which contains the brief or what the model said", log)
@@ -117,7 +117,7 @@ func TestAudienceWhenModelIsTooSlow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"brief":"secret shoppers"}`)))
+	handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"reader":{"provider":"mock"},"brief":"secret shoppers"}`)))
 
 	checkResponse(t, rec, http.StatusBadGateway, `{"error":"model_failed"}`)
 	checkLog(t, log, "the model gave no answer in time")
@@ -148,7 +148,7 @@ func TestAudienceWhenDatabaseFails(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"brief":"secret shoppers"}`)))
+			handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"reader":{"provider":"mock"},"brief":"secret shoppers"}`)))
 
 			checkResponse(t, rec, http.StatusServiceUnavailable, `{"error":"database_unavailable"}`)
 			checkLog(t, log, tt.wantLog)

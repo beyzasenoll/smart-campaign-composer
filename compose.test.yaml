@@ -12,7 +12,9 @@ services:
     volumes:
       - ./scripts:/scripts:ro
       - ./compose.yaml:/project/compose.yaml:ro
+      - ./compose.test.yaml:/project/compose.test.yaml:ro
       - ./.env.example:/project/.env.example:ro
+      - ./backend:/project/backend:ro
     working_dir: /scripts
     command: python -B -m unittest -v test_export_sessions test_settings
 

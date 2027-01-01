@@ -1,31 +1,44 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import AudienceResult from './AudienceResult.vue'
 import exampleBriefs from './exampleBriefs.json'
 import { useAudience } from './useAudience'
+import { useModel } from './useModel'
 
 // The API checks this too.
 const maxCharacters = 2000
 
 const brief = ref('')
+const { model, refresh } = useModel()
 const { result, waiting, send } = useAudience(brief)
 
 // Counts "🙂" as one character, like the API. brief.length would say two.
 const characters = computed(() => [...brief.value].length)
 const tooLong = computed(() => characters.value > maxCharacters)
-const canSend = computed(() => !waiting.value && !tooLong.value && brief.value.trim() !== '')
+const canSend = computed(() => model.value && !waiting.value && !tooLong.value && brief.value.trim() !== '')
 
 function submit() {
-  if (canSend.value) send()
+  if (canSend.value && model.value) send(model.value)
 }
+
+watch(result, (latest) => {
+  if (latest && 'error' in latest && latest.error === 'model_changed') refresh()
+})
 </script>
 
 <template>
   <section aria-labelledby="audience">
     <h2 id="audience">Find an audience</h2>
-    <p class="mock-note">
-      A mock model reads the brief, not the real Claude. It understands only simple wording, and names the words it
-      can't use.
+    <p class="model-note">
+      <template v-if="!model">Checking which model will read your brief…</template>
+      <template v-else-if="model.provider === 'mock'">
+        A mock model reads the brief, not the real Claude. It understands only simple wording, and names the words it
+        can't use.
+      </template>
+      <template v-else>
+        Claude ({{ model.model }}) reads the brief, so it is sent to Anthropic. Don't write personal data about your
+        customers in it.
+      </template>
     </p>
 
     <form @submit.prevent="submit">
@@ -53,7 +66,7 @@ function submit() {
 </template>
 
 <style scoped>
-.mock-note {
+.model-note {
   padding: 0.5rem 0.75rem;
   border-left: 3px solid var(--neutral);
   color: var(--neutral);

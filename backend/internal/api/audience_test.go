@@ -3,11 +3,13 @@ package api_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
 )
 
@@ -32,18 +34,18 @@ func TestAudienceRefusesRequest(t *testing.T) {
 		wantStatus int
 		want       string
 	}{
-		{"empty brief", `{"brief":""}`, http.StatusBadRequest, "brief_empty"},
-		{"blank brief", `{"brief":" \n\t"}`, http.StatusBadRequest, "brief_empty"},
-		{"only invisible characters", `{"brief":"\u200b\ufeff \u2060"}`, http.StatusBadRequest, "brief_empty"},
-		{"no brief", `{}`, http.StatusBadRequest, "brief_empty"},
-		{"2,001 characters", `{"brief":"` + strings.Repeat("a", 2001) + `"}`, http.StatusBadRequest, "brief_too_long"},
-		{"2,001 characters with two bytes", `{"brief":"` + strings.Repeat("ş", 2001) + `"}`, http.StatusBadRequest, "brief_too_long"},
-		{"huge brief", `{"brief":"` + strings.Repeat("a", 1_000_000) + `"}`, http.StatusBadRequest, "brief_too_long"},
+		{"empty brief", `{"reader":{"provider":"mock"},"brief":""}`, http.StatusBadRequest, "brief_empty"},
+		{"blank brief", `{"reader":{"provider":"mock"},"brief":" \n\t"}`, http.StatusBadRequest, "brief_empty"},
+		{"only invisible characters", `{"reader":{"provider":"mock"},"brief":"\u200b\ufeff \u2060"}`, http.StatusBadRequest, "brief_empty"},
+		{"no brief", `{"reader":{"provider":"mock"}}`, http.StatusBadRequest, "brief_empty"},
+		{"2,001 characters", `{"reader":{"provider":"mock"},"brief":"` + strings.Repeat("a", 2001) + `"}`, http.StatusBadRequest, "brief_too_long"},
+		{"2,001 characters with two bytes", `{"reader":{"provider":"mock"},"brief":"` + strings.Repeat("ş", 2001) + `"}`, http.StatusBadRequest, "brief_too_long"},
+		{"huge brief", `{"reader":{"provider":"mock"},"brief":"` + strings.Repeat("a", 1_000_000) + `"}`, http.StatusBadRequest, "brief_too_long"},
 		{"not JSON", `brief=Hello`, http.StatusBadRequest, "invalid_request"},
 		{"no body", ``, http.StatusBadRequest, "invalid_request"},
-		{"brief isn't text", `{"brief":["Hello"]}`, http.StatusBadRequest, "invalid_request"},
-		{"unknown value", `{"brief":"Hello","approved":true}`, http.StatusBadRequest, "invalid_request"},
-		{"text after the JSON", `{"brief":"Hello"} Hello`, http.StatusBadRequest, "invalid_request"},
+		{"brief isn't text", `{"reader":{"provider":"mock"},"brief":["Hello"]}`, http.StatusBadRequest, "invalid_request"},
+		{"unknown value", `{"reader":{"provider":"mock"},"brief":"Hello","approved":true}`, http.StatusBadRequest, "invalid_request"},
+		{"text after the JSON", `{"reader":{"provider":"mock"},"brief":"Hello"} Hello`, http.StatusBadRequest, "invalid_request"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -57,6 +59,44 @@ func TestAudienceRefusesRequest(t *testing.T) {
 			}
 			if log.Len() > 0 {
 				t.Errorf("log = %q, want nothing, because the brief is at fault", log)
+			}
+		})
+	}
+}
+
+// The API can restart with other settings while the page is open. Then the page shows the wrong model, and the
+// brief must not go anywhere before the marketer knows.
+func TestAudienceRefusesWrongReader(t *testing.T) {
+	t.Parallel()
+
+	const mock, sonnet, opus = `{"provider":"mock"}`, `{"provider":"claude","model":"claude-sonnet-5-6"}`, `{"provider":"claude","model":"claude-opus-5-6"}`
+	tests := []struct {
+		name      string
+		modelName string // what the API uses
+		reader    string // what the page showed
+		refused   bool
+	}{
+		{"mock", "", mock, false},
+		{"Claude", "claude-sonnet-5-6", sonnet, false},
+		{"mock shown, but Claude reads", "claude-sonnet-5-6", mock, true},
+		{"Claude shown, but the mock reads", "", sonnet, true},
+		{"another Claude model", "claude-sonnet-5-6", opus, true},
+		{"nothing shown", "claude-sonnet-5-6", `null`, true},
+		{"a Claude model called mock", "mock", mock, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			model := &fakeModel{}
+			handler := api.NewHandler(newPool(t, downURL), model, tt.modelName, slog.New(slog.DiscardHandler))
+			rec := postAudience(handler, `{"brief":"Hello","reader":`+tt.reader+`}`)
+			if tt.refused {
+				checkResponse(t, rec, http.StatusConflict, `{"error":"model_changed"}`)
+			} else {
+				checkResponse(t, rec, http.StatusServiceUnavailable, `{"error":"database_unavailable"}`) // got past the check
+			}
+			if model.asked > 0 {
+				t.Error("the model was asked")
 			}
 		})
 	}
@@ -76,7 +116,7 @@ func TestAudienceWhileDatabaseIsDown(t *testing.T) {
 
 			model := &fakeModel{err: errors.New("must not be asked")}
 			handler, log := newHandlerWithModel(t, downURL, model)
-			checkResponse(t, postAudience(handler, `{"brief":"`+brief+`"}`), http.StatusServiceUnavailable, `{"error":"database_unavailable"}`)
+			checkResponse(t, postAudience(handler, `{"reader":{"provider":"mock"},"brief":"`+brief+`"}`), http.StatusServiceUnavailable, `{"error":"database_unavailable"}`)
 			checkLog(t, log, "connection refused")
 			if strings.Contains(log.String(), "secret") {
 				t.Errorf("log = %q, which contains the brief", log)
@@ -93,7 +133,7 @@ func TestAudienceCanceledByClient(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	handler.ServeHTTP(httptest.NewRecorder(),
-		httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"brief":"Hello"}`)))
+		httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"reader":{"provider":"mock"},"brief":"Hello"}`)))
 	if log.Len() > 0 {
 		t.Errorf("log = %q, want nothing", log)
 	}

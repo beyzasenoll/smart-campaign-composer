@@ -10,6 +10,10 @@ const problems: Record<Failure['error'], { title: string; advice: string }> = {
     title: 'The model gave no usable answer.',
     advice: 'Try again, or say in simpler words who should get the message.',
   },
+  model_changed: {
+    title: 'The model has changed since you opened this page.',
+    advice: 'Your brief has not been read yet. See above who reads it now, then send it again.',
+  },
   brief_refused: { title: 'The model refused to answer this brief.', advice: 'Reword it and try again.' },
   database_unavailable: {
     title: "The customer data isn't available right now.",

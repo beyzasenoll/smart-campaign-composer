@@ -28,6 +28,7 @@ type errorCode string
 
 const (
 	invalidRequest      errorCode = "invalid_request"
+	modelChanged        errorCode = "model_changed"
 	briefEmpty          errorCode = "brief_empty"
 	briefTooLong        errorCode = "brief_too_long"
 	briefRefused        errorCode = "brief_refused"
@@ -53,10 +54,15 @@ type audienceNumbers struct {
 }
 
 // handleAudience answers who a brief is for. The brief must never be logged.
-func handleAudience(db *pgxpool.Pool, model segment.Model, logger *slog.Logger) http.HandlerFunc {
+func handleAudience(db *pgxpool.Pool, model segment.Model, reader reader, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		brief, problem := readBrief(w, r)
-		if problem != "" {
+		brief, problem := readBrief(w, r, reader)
+		switch problem {
+		case "":
+		case modelChanged:
+			writeError(w, http.StatusConflict, problem)
+			return
+		default:
 			writeError(w, http.StatusBadRequest, problem)
 			return
 		}
@@ -83,17 +89,23 @@ func handleAudience(db *pgxpool.Pool, model segment.Model, logger *slog.Logger) 
 	}
 }
 
-// readBrief returns the brief without invisible characters, or what is wrong with the request.
-func readBrief(w http.ResponseWriter, r *http.Request) (string, errorCode) {
+// readBrief returns the brief without invisible characters, or what is wrong with the request. The marketer
+// must always know who reads a brief, so it refuses one if the page showed somebody else. That happens when
+// the API restarts with other settings while the page is open.
+func readBrief(w http.ResponseWriter, r *http.Request, actual reader) (string, errorCode) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAudienceBody))
 	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 		return "", briefTooLong
 	}
 	var request struct {
-		Brief string `json:"brief"`
+		Brief  string `json:"brief"`
+		Reader reader `json:"reader"`
 	}
 	if err != nil || json.Unmarshal(body, &request, json.RejectUnknownMembers(true)) != nil {
 		return "", invalidRequest
+	}
+	if request.Reader != actual {
+		return "", modelChanged
 	}
 	brief := segment.CleanBrief(request.Brief)
 	switch {
