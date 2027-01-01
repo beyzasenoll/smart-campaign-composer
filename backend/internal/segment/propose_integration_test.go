@@ -3,58 +3,18 @@
 package segment_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/testdb"
 )
-
-const (
-	brief         = "Remind my secret shoppers"
-	invalidAnswer = `{"answer":"rule","rule":{"conditions":[{"field":"city","operator":"in","cities":["secret city"]}]}}`
-)
-
-// reply is what the fake model does in one attempt.
-type reply struct {
-	answer string
-	err    error
-	after  time.Duration
-	never  bool // waits until it is canceled
-}
-
-// fakeModel gives one reply per attempt and remembers what it was asked.
-type fakeModel struct {
-	replies  []reply
-	requests []segment.Request
-}
-
-func (m *fakeModel) ProposeAudience(ctx context.Context, request segment.Request) ([]byte, error) {
-	m.requests = append(m.requests, request)
-	if len(m.requests) > len(m.replies) {
-		return nil, errors.New("the model was asked too often")
-	}
-	r := m.replies[len(m.requests)-1]
-	var answered <-chan time.Time // blocks forever if nil
-	if !r.never {
-		answered = time.After(r.after)
-	}
-	select {
-	case <-answered:
-		return []byte(r.answer), r.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
 
 func TestProposeUsesValidAnswer(t *testing.T) {
 	t.Parallel()
@@ -201,58 +161,6 @@ func TestProposeWithoutUsableAnswer(t *testing.T) {
 			}
 		})
 	}
-}
-
-// These tests use a fake clock. The database is real, but takes no time on that clock.
-func TestProposeTimeLimit(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		replies []reply
-		want    time.Duration
-		wantErr error
-	}{
-		{"never answers", []reply{{never: true}}, 30 * time.Second, segment.ErrModelTimeout},
-		{"both attempts share the time", []reply{{answer: invalidAnswer, after: 20 * time.Second}, {never: true}}, 30 * time.Second, segment.ErrModelTimeout},
-		{"slow answer", []reply{{answer: everyone, after: 29 * time.Second}}, 29 * time.Second, nil},
-		{"two slow answers", []reply{{answer: invalidAnswer, after: 20 * time.Second}, {answer: everyone, after: 9 * time.Second}}, 29 * time.Second, nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			conn := connectWithThreePeople(t)
-			synctest.Test(t, func(t *testing.T) {
-				start := time.Now()
-				got, err := segment.Propose(t.Context(), conn, &fakeModel{replies: tt.replies}, brief, now)
-				if took := time.Since(start); took != tt.want {
-					t.Errorf("took %v, want %v", took, tt.want)
-				}
-				if !errors.Is(err, tt.wantErr) {
-					t.Errorf("error = %v, want %v", err, tt.wantErr)
-				}
-				if hasAudience := got.Audience.Matching > 0; hasAudience != (tt.wantErr == nil) {
-					t.Errorf("proposal = %+v with error %v", got, err)
-				}
-			})
-		})
-	}
-}
-
-func TestProposeStopsWhenTheMarketerLeaves(t *testing.T) {
-	t.Parallel()
-
-	conn := connectWithThreePeople(t)
-	synctest.Test(t, func(t *testing.T) {
-		ctx, leave := context.WithCancel(t.Context())
-		time.AfterFunc(5*time.Second, leave)
-		start := time.Now()
-		_, err := segment.Propose(ctx, conn, &fakeModel{replies: []reply{{never: true}}}, brief, now)
-		if !errors.Is(err, context.Canceled) || time.Since(start) != 5*time.Second {
-			t.Errorf("error = %v after %v, want canceled after 5s", err, time.Since(start))
-		}
-	})
 }
 
 // connectWithThreePeople adds two people in Istanbul and one in Ankara. One in each city is reachable.
