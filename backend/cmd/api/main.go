@@ -17,7 +17,6 @@ import (
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/llm"
-	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
 )
 
 func main() {
@@ -51,7 +50,7 @@ func run(getenv func(string) string) error {
 
 // chooseModel returns Claude and the model's name if there is a key, or else the mock and no name. Nothing
 // else decides between them, so a failure of Claude never leads to the mock.
-func chooseModel(getenv func(string) string, logger *slog.Logger) (segment.Model, string) {
+func chooseModel(getenv func(string) string, logger *slog.Logger) (api.Model, string) {
 	key := strings.TrimSpace(getenv("ANTHROPIC_API_KEY"))
 	if key == "" {
 		return llm.Mock{}, ""

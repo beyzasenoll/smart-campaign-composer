@@ -88,7 +88,7 @@ func TestAudienceRefusesWrongReader(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			model := &fakeModel{}
-			handler := api.NewHandler(newPool(t, downURL), model, tt.modelName, slog.New(slog.DiscardHandler))
+			handler := api.NewHandler(newPool(t, downURL), audienceOnly{model}, tt.modelName, slog.New(slog.DiscardHandler))
 			rec := postAudience(handler, `{"brief":"Hello","reader":`+tt.reader+`}`)
 			if tt.refused {
 				checkResponse(t, rec, http.StatusConflict, `{"error":"model_changed"}`)

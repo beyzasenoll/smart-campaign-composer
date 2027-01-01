@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/content"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
 )
@@ -73,6 +75,7 @@ func TestUnsupportedRequests(t *testing.T) {
 		{name: "writing to healthz", method: http.MethodPost, path: "/healthz", want: http.StatusMethodNotAllowed},
 		{name: "writing to readyz", method: http.MethodPost, path: "/readyz", want: http.StatusMethodNotAllowed},
 		{name: "reading an audience", method: http.MethodGet, path: "/api/audience", want: http.StatusMethodNotAllowed},
+		{name: "reading drafts", method: http.MethodGet, path: "/api/drafts", want: http.StatusMethodNotAllowed},
 		{name: "unknown address", method: http.MethodGet, path: "/unknown", want: http.StatusNotFound},
 	}
 
@@ -108,7 +111,14 @@ func newHandlerWithModel(t *testing.T, databaseURL string, model segment.Model) 
 
 func newHandlerForPoolAndModel(db *pgxpool.Pool, model segment.Model) (http.Handler, *bytes.Buffer) {
 	var log bytes.Buffer
-	return api.NewHandler(db, model, "", slog.New(slog.NewTextHandler(&log, nil))), &log
+	return api.NewHandler(db, audienceOnly{model}, "", slog.New(slog.NewTextHandler(&log, nil))), &log
+}
+
+// audienceOnly is for tests that don't ask for texts.
+type audienceOnly struct{ segment.Model }
+
+func (audienceOnly) WriteDraft(context.Context, content.Request, func(string)) ([]byte, error) {
+	return nil, errors.New("the test doesn't expect this")
 }
 
 func newPool(t *testing.T, databaseURL string) *pgxpool.Pool {

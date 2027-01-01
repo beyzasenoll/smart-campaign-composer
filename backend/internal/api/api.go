@@ -8,8 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/content"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
 )
@@ -17,15 +16,28 @@ import (
 // readyTimeout is how long /readyz waits for the database.
 const readyTimeout = time.Second
 
+// Database is what the API needs of a connection pool.
+type Database interface {
+	segment.Database
+	Ping(ctx context.Context) error
+}
+
+// Model reads the briefs: it chooses the audience and writes the texts.
+type Model interface {
+	segment.Model
+	content.Model
+}
+
 // NewHandler returns the handler for all API routes. The name is the one of the Claude model, or empty for
 // the mock.
-func NewHandler(db *pgxpool.Pool, model segment.Model, modelName string, logger *slog.Logger) http.Handler {
+func NewHandler(db Database, model Model, modelName string, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	mux.HandleFunc("GET /readyz", handleReadyz(db, logger))
 	reader := newReader(modelName)
 	mux.HandleFunc("GET /api/model", handleModel(reader))
 	mux.HandleFunc("POST /api/audience", handleAudience(db, model, reader, logger))
+	mux.HandleFunc("POST /api/drafts", handleDrafts(db, model, reader, logger))
 	return mux
 }
 
@@ -37,7 +49,7 @@ func handleHealthz(w http.ResponseWriter, _ *http.Request) {
 
 // handleReadyz reports whether the API can query the database. The reason for a failure is only in
 // the log.
-func handleReadyz(db *pgxpool.Pool, logger *slog.Logger) http.HandlerFunc {
+func handleReadyz(db Database, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
 		defer cancel()
@@ -59,7 +71,7 @@ func handleModel(reader reader) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, reader) }
 }
 
-// reader says who reads the briefs. The page sends it back with each brief, see readBrief.
+// reader says who reads the briefs. The page sends it back with each brief, see briefRequest.
 type reader struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model,omitzero"` // empty for the mock
