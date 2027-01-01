@@ -481,3 +481,24 @@ The mock refuses some briefs that are fine, because it doesn't know a harmless w
 It then names the word, and the page says that a mock is in use. Refusing too much is safer than
 messaging too many people. The mock also doesn't understand what a city refers to: "a discount in
 Istanbul" selects people in Istanbul. The page shows the rule in words, so the marketer can notice it.
+
+## D-17: One request for the audience, described in words by the backend
+
+**Date:** 2027-01-01
+
+**Decision**
+- `POST /api/audience` takes a brief and returns the audience, or what is missing. Nothing is saved yet.
+- The backend turns each condition into words. They stand next to its SQL, so a new condition can't be
+  added without thinking about both.
+- Errors have a fixed code, such as `database_unavailable`. The page has the title and the advice for each.
+- The page waits at most 35 seconds, a little longer than the API needs at most. When the marketer changes
+  the brief, the running request is canceled and its result disappears.
+- The note about the mock is fixed text. It becomes an answer of the API when there is a second model.
+
+**Alternatives**
+- **The page turns the rule into words:** keeps all text in one place, but the page would have to know
+  every condition, and could describe one differently from what the SQL does.
+- **Streaming the result:** the answer is short, so there is nothing to show early. Drafts will use
+  streaming (D-4).
+
+**Cost:** Translating the page would also mean changing the backend.

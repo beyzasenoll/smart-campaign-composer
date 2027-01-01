@@ -113,21 +113,26 @@ Listed in the order we plan to build them.
   `TestProposeWithoutUsableAnswer`)
 
 **The page**
-- [ ] AC-16: After sending a brief, the marketer sees the audience in plain words, including what
+- [x] AC-16: After sending a brief, the marketer sees the audience in plain words, including what
   "without buying" was taken to mean, and how many people match and how many can be reached, as
   separate numbers, with SMS and email below. A note explains when nobody matches, and when people
-  match but none can be reached.
-- [ ] AC-17: Without an audience, the page shows no numbers, says what went wrong and what to do next.
+  match but none can be reached. (verified: `frontend/src/audience/AudienceFinder.test.ts`, `TestDescribe`,
+  `TestAudienceAnswers`)
+- [x] AC-17: Without an audience, the page shows no numbers, says what went wrong and what to do next.
   This covers a part we can't filter by (with a list of what is possible), a brief without an
   audience (with example briefs), a model error, and an API that can't be reached.
-- [ ] AC-18: While waiting, the page shows that it is working and doesn't send the brief again. When the
+  (verified: `frontend/src/audience/AudienceFinder.test.ts`)
+- [x] AC-18: While waiting, the page shows that it is working and doesn't send the brief again. When the
   marketer changes the brief, the old result disappears.
-- [ ] AC-19: The page says that a mock model is in use, which understands only simple wording.
+  (verified: `frontend/src/audience/AudienceFinder.test.ts`)
+- [x] AC-19: The page says that a mock model is in use, which understands only simple wording.
+  (verified: `frontend/src/audience/AudienceFinder.test.ts`)
 
 **Everything together**
-- [ ] AC-20: After `docker compose up --build` without a `.env` file, the example brief shows an audience
+- [x] AC-20: After `docker compose up --build` without a `.env` file, the example brief shows an audience
   in the browser. So do the Turkish brief from AC-11 and a brief with another city. With
-  `ANTHROPIC_API_KEY` set, nothing changes.
+  `ANTHROPIC_API_KEY` set, nothing changes. (verified: once in Chrome on 2027-01-01, with other ports and
+  a new database. Also with the database and the API stopped.)
 
 ## Edge cases
 

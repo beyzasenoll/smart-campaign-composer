@@ -8,10 +8,10 @@ Stack: Go backend, Vue.js frontend, Claude API.
 
 ## Status
 
-Milestone 01, `docs/specs/01-foundation.md`, is done. Milestone 02 is
-`docs/specs/02-audience-rules.md`. The Go code is in `backend/`: so far the API with `/healthz` and
-`/readyz`, and the setup program that creates the tables and the fake customers. The page is in
-`frontend/` and shows the system status.
+Milestone 01, `docs/specs/01-foundation.md`, is done. Milestone 02, `docs/specs/02-audience-rules.md`, is
+built but not reviewed yet. The Go code is in `backend/`: so far the API with `/healthz`, `/readyz` and
+`POST /api/audience`, and the setup program that creates the tables and the fake customers. The page is in
+`frontend/`. It finds the audience for a brief with a mock model, and shows the system status.
 
 ## Commands
 
@@ -19,8 +19,7 @@ Milestone 01, `docs/specs/01-foundation.md`, is done. Milestone 02 is
   `--build`, code changes are ignored. `docker compose down -v` also deletes the data.
 - `make test` runs all tests in Docker, and every part even if another one fails. `make test-go`,
   `make test-page` and `make test-export` run one part. The containers are defined in `compose.test.yaml`.
-- `npm run dev` in `frontend/` serves the page on port 3000 and passes requests on to an API on port
-  8080.
+- `npm run dev` in `frontend/` serves the page on port 3000 and passes requests on to an API on port 8080.
 - `make export-sessions` copies redacted transcripts to `ai-sessions/`.
 
 ## Architecture
@@ -33,8 +32,9 @@ The reasons and alternatives are in `DECISIONS.md`.
 - Live updates use Server-Sent Events.
 - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
 - Backend packages are grouped by purpose. So far: `api`, `database` (address and safe error
-  messages), `segment` (checks audience rules and finds the people), `seed` (fake customers) and `testdb` (test databases).
-  Planned: `content`, `campaign`, `delivery` and `llm`.
+  messages), `segment` (asks a model for an audience, checks its answer and finds the people), `llm` (the
+  mock model), `seed` (fake customers) and `testdb` (test databases). Planned: `content`, `campaign` and
+  `delivery`.
 
 Not decided yet: the default Claude model. Open requirement questions are in `assumptions.md`. Don't
 assume an answer to either. Present the options and trade-offs, and let the user decide.
@@ -42,6 +42,7 @@ assume an answer to either. Present the options and trade-offs, and let the user
 ## Rules that must always hold
 
 LLM
+
 - Never execute SQL written by the model. The model returns a JSON segment rule; the backend
   validates it against allowed fields and operators, then builds a parameterized query.
 - Validate every model response before using it. Invalid output is an expected case with a
@@ -51,10 +52,12 @@ LLM
   real API.
 
 Content
+
 - SMS is at most 160 characters and email subjects at most 80, checked after personalization
   for each recipient, and again after the marketer edits.
 
 Approval
+
 - Nothing is sent without explicit approval by a person. Model output, retries and background
   jobs can never approve a campaign.
 - Approval covers the exact content and audience the marketer saw. Changing either one cancels
@@ -65,6 +68,7 @@ Approval
 - Content and audience are locked once sending starts.
 
 Delivery
+
 - Check channel consent again immediately before sending. Approval-time consent is not enough.
 - Approving twice, retrying, or restarting a worker must not create duplicate messages.
 - The limit is 100 requests per second per channel, shared across all workers. Retries count.
@@ -74,10 +78,13 @@ Delivery
 - Never send real messages.
 
 Logs
+
 - Never log connection details (password, user, database name, address). Use `database.Reason` or
   `database.SafeError` instead of the original error.
+- Never log a brief, a model's answer or a model's own error, which can quote the brief or the API key.
 
 Setup
+
 - Publish ports only on `127.0.0.1`. The database publishes none.
 - Never edit a committed migration in `backend/migrations/`. Add a new one.
 - `docker compose up` works without a `.env` file. Every setting has a default in `compose.yaml` and is

@@ -7,7 +7,7 @@ export default defineConfig({
     port: 3000,
     strictPort: true,
     // The browser only talks to the page's own address, so the API needs no CORS rules.
-    proxy: { '/readyz': 'http://127.0.0.1:8080' },
+    proxy: { '/readyz': 'http://127.0.0.1:8080', '/api': 'http://127.0.0.1:8080' },
   },
   test: { environment: 'jsdom' },
 })
