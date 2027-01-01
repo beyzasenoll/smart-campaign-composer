@@ -495,6 +495,10 @@ Istanbul" selects people in Istanbul. The page shows the rule in words, so the m
 - The backend turns each condition into words. They stand next to its SQL, so a new condition can't be
   added without thinking about both.
 - Errors have a fixed code, such as `database_unavailable`. The page has the title and the advice for each.
+- The API refuses requests from other websites with `http.CrossOriginProtection` from Go's standard library.
+  Browsers let any website send requests to this computer, and each one could cost money. nginx passes on the
+  original `Host`, because older browsers are recognized only by comparing it with `Origin`. This doesn't replace
+  a login, and programs on this computer can still use the API.
 - The page waits at most 35 seconds, a little longer than the API needs at most. When the marketer changes
   the brief, the running request is canceled and its result disappears.
 - The note about the mock is fixed text. It becomes an answer of the API when there is a second model.

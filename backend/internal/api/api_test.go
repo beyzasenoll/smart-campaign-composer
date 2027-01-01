@@ -50,6 +50,48 @@ func TestReadyzCanceledByClient(t *testing.T) {
 	}
 }
 
+// Otherwise any website that the marketer visits could send briefs to Claude, and the marketer would pay.
+func TestOtherWebsitesCanSendNothing(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		headers map[string]string
+		refused bool
+	}{
+		{"another website", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://other.example"}, true},
+		{"another port on this computer", map[string]string{"Sec-Fetch-Site": "same-site", "Origin": "http://localhost:9999"}, true},
+		{"another website in an older browser", map[string]string{"Origin": "https://other.example"}, true},
+		{"a form in a hidden frame", map[string]string{"Origin": "null"}, true},
+		{"the page", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "http://localhost:3000"}, false},
+		{"the page in an older browser", map[string]string{"Origin": "http://localhost:3000"}, false},
+		{"no browser", nil, false},
+	}
+	for _, path := range []string{"/api/audience", "/api/drafts", "/api/drafts/check"} {
+		for _, tt := range tests {
+			t.Run(path+" from "+tt.name, func(t *testing.T) {
+				t.Parallel()
+				handler, log := newHandler(t, downURL)
+				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+				request.Host = "localhost:3000"
+				for name, value := range tt.headers {
+					request.Header.Set(name, value)
+				}
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, request)
+				if tt.refused {
+					checkResponse(t, rec, http.StatusForbidden, `{"error":"wrong_origin"}`)
+				} else if rec.Code == http.StatusForbidden {
+					t.Errorf("status %d with %s, want that it isn't refused", rec.Code, rec.Body)
+				}
+				if log.Len() > 0 {
+					t.Errorf("log = %q, want nothing", log)
+				}
+			})
+		}
+	}
+}
+
 // The page tells the marketer who will read the brief.
 func TestModelInfo(t *testing.T) {
 	t.Parallel()

@@ -154,6 +154,9 @@ Built in four steps, with a review after each.
 - [x] AC-29: The page shows each text as a real recipient would get it, with the variables filled in. It
   uses the recipient with the longest result, because that is where limits matter.
   (verified: `TestCheckDraftPreview`, `CampaignDrafts.test.ts`, and in the browser with the mock)
+- [x] AC-35: The API refuses requests that another website sends through the marketer's browser. Otherwise it
+  could send briefs to Claude, and the marketer would pay.
+  (verified: `TestOtherWebsitesCanSendNothing`, and in Docker with a browser)
 
 **Evals for drafts**
 - [x] AC-30: Each draft is checked by code for these points. Tests prove each check with made-up drafts.

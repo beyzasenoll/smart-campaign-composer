@@ -30,6 +30,8 @@ type Model interface {
 
 // NewHandler returns the handler for all API routes. The name is the one of the Claude model, or empty for
 // the mock.
+//
+// Browsers let any website send requests to this computer. Those are refused, because a brief costs money.
 func NewHandler(db Database, model Model, modelName string, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
@@ -39,7 +41,10 @@ func NewHandler(db Database, model Model, modelName string, logger *slog.Logger)
 	mux.HandleFunc("POST /api/audience", handleAudience(db, model, reader, logger))
 	mux.HandleFunc("POST /api/drafts", handleDrafts(db, model, reader, logger))
 	mux.HandleFunc("POST /api/drafts/check", handleCheck(db, logger))
-	return mux
+
+	protection := http.NewCrossOriginProtection()
+	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeError(w, wrongOrigin) }))
+	return protection.Handler(mux)
 }
 
 // handleHealthz reports that the process is running. It must not check the database: that is what

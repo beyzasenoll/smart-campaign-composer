@@ -26,6 +26,7 @@ type errorCode string
 
 const (
 	invalidRequest      errorCode = "invalid_request"
+	wrongOrigin         errorCode = "wrong_origin"
 	modelChanged        errorCode = "model_changed"
 	briefEmpty          errorCode = "brief_empty"
 	briefTooLong        errorCode = "brief_too_long"
@@ -40,6 +41,7 @@ const (
 // statusCodes has the HTTP status for every error.
 var statusCodes = map[errorCode]int{
 	invalidRequest:      http.StatusBadRequest,
+	wrongOrigin:         http.StatusForbidden,
 	modelChanged:        http.StatusConflict,
 	briefEmpty:          http.StatusBadRequest,
 	briefTooLong:        http.StatusBadRequest,

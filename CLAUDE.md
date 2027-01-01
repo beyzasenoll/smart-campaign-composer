@@ -98,6 +98,7 @@ Logs
 Setup
 
 - Publish ports only on `127.0.0.1`. The database publishes none.
+- The API refuses requests from other websites. Every route has to go through `NewHandler`, which checks this.
 - Never edit a committed migration in `backend/migrations/`. Add a new one.
 - `docker compose up` works without a `.env` file. Every setting has a default in `compose.yaml` and is
   listed in `.env.example`. A test compares the two.
