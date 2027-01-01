@@ -7,9 +7,10 @@ export interface Numbers {
   byEmail: number
 }
 
+/** The selection is the audience in the API's own words. The page sends it back to get the drafts. */
 export type Answer =
-  | { answer: 'rule'; conditions: string[]; otherCities?: string[]; audience: Numbers }
-  | { answer: 'everyone'; otherCities?: string[]; audience: Numbers }
+  | { answer: 'rule'; conditions: string[]; otherCities?: string[]; audience: Numbers; selection: unknown }
+  | { answer: 'everyone'; otherCities?: string[]; audience: Numbers; selection: unknown }
   | { answer: 'unsupported'; parts: string[]; cities: string[] }
   | { answer: 'no_audience' }
 

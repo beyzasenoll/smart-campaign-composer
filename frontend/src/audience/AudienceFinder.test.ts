@@ -8,18 +8,22 @@ const rule = {
   answer: 'rule',
   conditions: ['live in Istanbul', "haven't bought anything since they last added something to their cart"],
   audience: numbers,
+  selection: { answer: 'rule', rule: 'whatever the API sent' },
 }
 const noNumbers = { matching: 0, reachable: 0, bySms: 0, byEmail: 0 }
 
-// Answers every request except the one for the model, which the page sends by itself.
+// Answers every request except those for the model and the drafts, which the page sends by itself.
 const fetchMock = vi.fn()
 const modelMock = vi.fn()
+const draftsMock = vi.fn()
 let page: VueWrapper
 
 beforeEach(async () => {
   fetchMock.mockReset()
   modelMock.mockReset().mockImplementation(() => answer(200, { provider: 'mock' }))
-  vi.stubGlobal('fetch', (url: string, options: RequestInit) => (url === '/api/model' ? modelMock : fetchMock)(url, options))
+  draftsMock.mockReset().mockImplementation(noAnswer)
+  const mocks: Record<string, typeof fetchMock> = { '/api/model': modelMock, '/api/drafts': draftsMock }
+  vi.stubGlobal('fetch', (url: string, options: RequestInit) => (mocks[url] ?? fetchMock)(url, options))
   await open()
 })
 
@@ -289,6 +293,56 @@ describe('before sending, says who will answer', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(modelMock).toHaveBeenCalledTimes(1)
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('the drafts', () => {
+  test('start by themselves when someone can be reached', async () => {
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await send('Remind everyone.')
+    expect(draftsMock).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(draftsMock.mock.calls[0]![1].body)).toEqual({
+      brief: 'Remind everyone.',
+      reader: { provider: 'mock' },
+      audience: rule.selection,
+    })
+    expect(page.find('.drafts').exists()).toBe(true)
+  })
+
+  test.each([
+    ['nobody matches', () => answer(200, { ...rule, audience: noNumbers }), 'nobody can be reached'],
+    ['nobody can be reached', () => answer(200, { ...rule, audience: { ...noNumbers, matching: 12 } }), 'nobody can be reached'],
+    ['the brief names no audience', () => answer(200, { answer: 'no_audience' }), 'there is no audience'],
+    ['a part is unsupported', () => answer(200, { answer: 'unsupported', parts: ['women'], cities: [] }), 'there is no audience'],
+    ['the model fails', () => answer(502, { error: 'model_failed' }), 'there is no audience'],
+  ])('are not requested when %s, and the page says why', async (_name, reply, why) => {
+    fetchMock.mockImplementation(reply)
+    await send()
+    expect(draftsMock).not.toHaveBeenCalled()
+    expect(page.find('.drafts').exists()).toBe(false)
+    expect(result()).toContain(`No messages are written, because ${why}`)
+  })
+
+  test('disappear and stop when the brief changes, and start again for the next one', async () => {
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await send('first')
+    await page.find('textarea').setValue('second')
+    expect(page.find('.drafts').exists()).toBe(false)
+    expect(draftsMock.mock.calls[0]![1].signal.aborted).toBe(true)
+    await send('second')
+    expect(draftsMock).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(draftsMock.mock.calls[1]![1].body).brief).toBe('second')
+  })
+
+  test('show the new model when it has changed, and keep the audience', async () => {
+    fetchMock.mockImplementation(() => answer(200, rule))
+    draftsMock.mockImplementation(() => answer(409, { error: 'model_changed' }))
+    modelMock.mockImplementation(() => answer(200, { provider: 'claude', model: 'claude-opus-5-6' }))
+    await send()
+    await flushPromises()
+    expect(note()).toContain('claude-opus-5-6')
+    expect(shownNumbers()['People who match']).toBe('1,496')
+    expect(draftsMock).toHaveBeenCalledTimes(1)
   })
 })
 

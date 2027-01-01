@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import CampaignDrafts from '../drafts/CampaignDrafts.vue'
 import AudienceResult from './AudienceResult.vue'
 import exampleBriefs from './exampleBriefs.json'
 import { useAudience } from './useAudience'
@@ -16,6 +17,15 @@ const { result, waiting, send } = useAudience(brief)
 const characters = computed(() => [...brief.value].length)
 const tooLong = computed(() => characters.value > maxCharacters)
 const canSend = computed(() => model.value && !waiting.value && !tooLong.value && brief.value.trim() !== '')
+
+/** What the messages are written for, if the audience has someone who can be reached. */
+const selection = computed(() => {
+  const found = result.value
+  return found && 'audience' in found && found.audience.reachable > 0 ? found.selection : undefined
+})
+const whyNoDrafts = computed(() =>
+  result.value && 'audience' in result.value ? 'nobody can be reached' : 'there is no audience',
+)
 
 function submit() {
   if (canSend.value && model.value) send(model.value)
@@ -60,8 +70,14 @@ watch(result, (latest) => {
 
     <div aria-live="polite">
       <p v-if="waiting">Finding the audience…</p>
-      <AudienceResult v-else-if="result" :result="result" />
+      <template v-else-if="result">
+        <AudienceResult :result="result" />
+        <p v-if="!selection">No messages are written, because {{ whyNoDrafts }}.</p>
+      </template>
     </div>
+
+    <!-- It disappears with the audience, and stops its request then. -->
+    <CampaignDrafts v-if="selection" :brief="brief" :selection="selection" :model="model" @model-changed="refresh" />
   </section>
 </template>
 
@@ -103,20 +119,5 @@ textarea {
 .bad {
   color: var(--bad);
   font-weight: 600;
-}
-
-button {
-  padding: 0.5rem 1rem;
-  border: 0;
-  border-radius: 0.5rem;
-  background: var(--text);
-  color: #ffffff;
-  font: inherit;
-  cursor: pointer;
-}
-
-button:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 </style>

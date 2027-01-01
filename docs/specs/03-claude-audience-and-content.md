@@ -91,43 +91,56 @@ Built in four steps, with a review after each.
 
 ### Step 2: Variables and limits
 
-- [ ] AC-17: `{{first_name}}` and `{{city}}` are filled in for each recipient, every time they appear. A
+- [x] AC-17: `{{first_name}}` and `{{city}}` are filled in for each recipient, every time they appear. A
   value is inserted as it is, even if it looks like a variable itself.
-- [ ] AC-18: A draft isn't ready, and every reason is named, if:
+  (verified: `TestDraftFor`)
+- [x] AC-18: A draft isn't ready, and every reason is named, if:
   - it contains another variable, such as `{{email}}`, or any other `{` or `}`
   - the SMS, subject or body is empty or contains only spaces
   - the subject has a line break
   - the body is over 5,000 characters
-- [ ] AC-19: A draft isn't ready if, after filling in the variables, the SMS is over 160 characters or the
+  (verified: `TestCheckDraftText`, `CampaignDrafts.test.ts`)
+- [x] AC-19: A draft isn't ready if, after filling in the variables, the SMS is over 160 characters or the
   subject over 80 for even one recipient. Exactly 160 and 80 are fine, and "ş" counts as one. The marketer
   sees how many recipients are affected on each channel. No text is ever shortened by the application.
-- [ ] AC-20: If a phone network would split the SMS for anyone, the marketer sees a warning with the number
+  (verified: `TestCheckDraftLengthForEachRecipient`, `TestRecipients`, `TestCountExampleBriefOnFakeData`,
+  `CampaignDrafts.test.ts`)
+- [x] AC-20: If a phone network would split the SMS for anyone, the marketer sees a warning with the number
   of affected people and the most parts anyone gets. The draft can still be ready. An SMS has 160 characters
   in the GSM alphabet, or 70 if it contains any other character. Each part of a split one has 153 or 67.
   Characters such as "€" count twice, and so do emojis.
+  (verified: `TestCheckDraftSplitSMS`, `TestCheckDraftSplitForSomeRecipients`, `CampaignDrafts.test.ts`)
 
 ### Step 3: Drafts appear while they are written
 
-- [ ] AC-21: When the audience has someone who can be reached, the drafts start by themselves. Without a
+- [x] AC-21: When the audience has someone who can be reached, the drafts start by themselves. Without a
   valid audience, or if nobody can be reached, no drafts are requested and the page says why.
-- [ ] AC-22: The page shows that the model is working, then the SMS, the subject and the body as they arrive,
+  (verified: `AudienceFinder.test.ts`, `TestAudienceCanBeSentBack`, `TestDraftsRefused`)
+- [x] AC-22: The page shows that the model is working, then the SMS, the subject and the body as they arrive,
   before the whole answer is finished. They are marked as unchecked and can't be edited yet. This also works
   through the page's web server in Docker.
+  (verified: `CampaignDrafts.test.ts`, `TestDraftsArriveBeforeTheAnswerIsComplete`, and in Docker with a browser)
 - [ ] AC-23: A complete answer is checked against AC-18 and AC-19. If it isn't ready, the model gets one more
   try with the reasons, and the page says that the draft is being corrected. If the second one isn't ready
   either, the marketer sees it with its problems and can edit it.
-- [ ] AC-24: The marketer gets an error and no drafts in these cases. They can start again without asking for
+- [x] AC-24: The marketer gets an error and no drafts in these cases. They can start again without asking for
   a new audience.
   - Claude refuses or fails, as in AC-5 and AC-6
   - both answers are cut off or don't follow the schema
   - the drafts take more than 60 seconds, both attempts included
   - the connection breaks, or the database can't be used
-- [ ] AC-25: When the marketer changes the brief or leaves the page, the drafts disappear, and the request to
+  (verified: `TestWriteAsksForOneCorrection`, `TestWriteWithoutDraft`, `TestWriteTimeLimit`, `TestClaudeDraftFailures`,
+  `TestClaudeDraftStopReasons`, `TestDraftsArriveAsEvents`, `TestDraftsRefused`, `CampaignDrafts.test.ts`)
+- [x] AC-25: When the marketer changes the brief or leaves the page, the drafts disappear, and the request to
   Claude is stopped too.
-- [ ] AC-26: The mock writes a Turkish draft for the Turkish briefs it understands, and an English one
+  (verified: `AudienceFinder.test.ts`, `CampaignDrafts.test.ts`, `TestDraftsStopWhenTheMarketerLeaves`,
+  `TestClaudeStopsWriting`, and in Docker with a browser)
+- [x] AC-26: The mock writes a Turkish draft for the Turkish briefs it understands, and an English one
   otherwise. It contains the discount from the brief, if there is one, and the first name. It arrives in
   pieces, like Claude's.
-- [ ] AC-27: Drafts are shown as plain text, so HTML in them has no effect. The log never contains a draft.
+  (verified: `TestMockWritesDraft`)
+- [x] AC-27: Drafts are shown as plain text, so HTML in them has no effect. The log never contains a draft.
+  (verified: `CampaignDrafts.test.ts`, `TestDraftsArriveAsEvents`, `TestClaudeDraftFailures`)
 
 ### Step 4: Editing
 
@@ -199,6 +212,9 @@ Comparing Sonnet with Opus and Haiku is a separate run. It happens only if the u
 | Claude lists a city as unrelated to hide that it ignored it | AC-7 (the page names it), AC-13 |
 | Claude excludes the city the brief asks for | AC-13. Our checks can't notice it, but the page shows the rule in words |
 | Claude gives the same invalid answer twice | AC-4, AC-24 |
+| The first draft has problems, and the second answer is cut off | AC-23. The first draft is shown, because it can be corrected by hand |
+| Claude's answer breaks off after it has started | AC-24. It isn't repeated, because the marketer has already seen a part |
+| Nobody can be reached by SMS, but some by email | All three texts are still needed, AC-18 |
 | Only the longest name makes the SMS too long | AC-19, AC-23 |
 | One "ş" in a name splits the SMS | AC-20 |
 | A customer's name contains `{{city}}` | AC-17 |

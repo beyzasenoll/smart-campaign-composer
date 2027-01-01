@@ -566,6 +566,10 @@ goes to Anthropic and costs money.
   avoids that and needs no stored state. If the connection breaks, the marketer starts again.
 - Campaigns aren't saved yet. The page sends the audience rule back with each request, and the backend
   checks it like an answer from a model. Approval must not rely on a rule from the browser.
+- The page doesn't read this rule. The API sends it as `selection`, including the cities that aren't about the
+  audience, so every check from the first request can run again.
+- Before the first event, a problem is a normal HTTP error. After it, the status 200 is already sent, so the
+  problem is an event of its own, `failed`.
 - If a draft breaks a rule, Claude gets one more try with the reason. If the second one does too, the
   marketer sees it with its problems, because a text can be corrected by hand. An audience can't.
 
@@ -579,6 +583,8 @@ goes to Anthropic and costs money.
 
 **Cost:** Inside JSON, Claude sends a text in one piece until it is about 200 bytes long. The SMS and the
 subject each appear at once, and only the email body grows on the page.
+With `npm run dev`, the page notices a broken connection only after 65 seconds, because Vite's proxy doesn't
+pass it on.
 
 ## D-20: Evals with fixed expectations, outside the tests
 
