@@ -2,8 +2,10 @@ package segment
 
 import (
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -23,6 +25,34 @@ type Answer struct {
 	Type        AnswerType
 	Rule        Rule     // for AnswerRule and AnswerEveryone
 	Unsupported []string // for AnswerUnsupported: the parts of the brief we can't filter by
+	OtherCities []string // for AnswerRule and AnswerEveryone: cities in the brief that aren't about the audience
+}
+
+// MarshalJSON writes the answer so that CheckAnswer can read it again. The page keeps it while the marketer
+// works on the texts.
+func (a Answer) MarshalJSON() ([]byte, error) {
+	output := struct {
+		Answer      AnswerType `json:"answer"`
+		Rule        *Rule      `json:"rule,omitzero"`
+		Parts       []string   `json:"parts,omitzero"`
+		OtherCities []string   `json:"other_cities,omitzero"`
+	}{Answer: a.Type, Parts: a.Unsupported, OtherCities: a.OtherCities}
+	if a.Type == AnswerRule {
+		output.Rule = &a.Rule
+	}
+	return json.Marshal(output)
+}
+
+// CheckAnswer checks an answer like ParseAnswer, and that it doesn't ignore a city in the brief.
+func CheckAnswer(data []byte, brief string, cities []string) (Answer, error) {
+	answer, err := ParseAnswer(data, cities)
+	if err != nil {
+		return Answer{}, err
+	}
+	if err := checkCities(brief, answer, cities); err != nil {
+		return Answer{}, err
+	}
+	return answer, nil
 }
 
 // ParseAnswer checks the JSON answer of a model. Each type of answer has its own values and refuses all
@@ -30,9 +60,10 @@ type Answer struct {
 func ParseAnswer(data []byte, cities []string) (Answer, error) {
 	// A pointer is nil when the value is missing or null.
 	var input struct {
-		Answer AnswerType      `json:"answer"`
-		Rule   *jsontext.Value `json:"rule"`
-		Parts  []string        `json:"parts"`
+		Answer      AnswerType      `json:"answer"`
+		Rule        *jsontext.Value `json:"rule"`
+		Parts       []string        `json:"parts"`
+		OtherCities []string        `json:"other_cities"`
 	}
 	if err := unmarshal(data, &input); err != nil {
 		return Answer{}, fmt.Errorf("not a valid answer: %w", err)
@@ -71,7 +102,30 @@ func ParseAnswer(data []byte, cities []string) (Answer, error) {
 		}
 		answer.Unsupported = input.Parts
 	}
+	if len(input.OtherCities) > 0 {
+		if err := checkOtherCities(input.OtherCities, answer, cities); err != nil {
+			return Answer{}, err
+		}
+		answer.OtherCities = input.OtherCities
+	}
 	return answer, nil
+}
+
+func checkOtherCities(listed []string, answer Answer, cities []string) error {
+	if answer.Type != AnswerRule && answer.Type != AnswerEveryone {
+		return errors.New("other_cities doesn't belong here")
+	}
+	for i, city := range listed {
+		switch {
+		case !slices.Contains(cities, city):
+			return fmt.Errorf("other_cities: city %q is unknown", city)
+		case slices.Contains(listed[:i], city):
+			return fmt.Errorf("other_cities: city %q is listed twice", city)
+		case answer.Rule.uses(city):
+			return fmt.Errorf("other_cities: city %q is in a condition too", city)
+		}
+	}
+	return nil
 }
 
 // checkPresence refuses a value that is missing, or that is given where it has no meaning.

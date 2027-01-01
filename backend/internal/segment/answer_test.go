@@ -31,7 +31,10 @@ func TestParseAnswerAccepts(t *testing.T) {
 		{"two unsupported parts", cannotFilterBy(`"women","over 40"`),
 			segment.Answer{Type: segment.AnswerUnsupported, Unsupported: []string{"women", "over 40"}}},
 		{"no audience", noAudience, segment.Answer{Type: segment.AnswerNoAudience}},
-		{"null counts as not given", `{"answer":"no_audience","rule":null,"parts":null}`, segment.Answer{Type: segment.AnswerNoAudience}},
+		{"rule and another city", withOtherCities(ruleAnswer(inIstanbul, recentCart, notBought), `"Ankara","Izmir"`),
+			segment.Answer{Type: segment.AnswerRule, Rule: exampleBrief, OtherCities: []string{"Ankara", "Izmir"}}},
+		{"null counts as not given", `{"answer":"no_audience","rule":null,"parts":null,"other_cities":null}`, segment.Answer{Type: segment.AnswerNoAudience}},
+		{"no other cities", withOtherCities(noAudience, ``), segment.Answer{Type: segment.AnswerNoAudience}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -100,6 +103,15 @@ func TestParseAnswerRejects(t *testing.T) {
 		{"empty part", cannotFilterBy(`"women",""`), "part 2 is blank"},
 		{"blank part", cannotFilterBy(`" \n"`), "part 1 is blank"},
 		{"parts as text", `{"answer":"unsupported","parts":"women"}`, "not a valid answer"},
+
+		{"unknown other city", withOtherCities(everyone, `"Trabzon"`), `other_cities: city "Trabzon" is unknown`},
+		{"other city twice", withOtherCities(everyone, `"Ankara","Ankara"`), `other_cities: city "Ankara" is listed twice`},
+		{"other city in a condition", withOtherCities(ruleAnswer(recentCart, inIstanbul), `"Istanbul"`), `city "Istanbul" is in a condition too`},
+		{"other city that is excluded", withOtherCities(ruleAnswer(operator("city", "not_in", `,"cities":["Ankara"]`)), `"Ankara"`), `city "Ankara" is in a condition too`},
+		{"other cities as text", `{"answer":"everyone","other_cities":"Ankara"}`, "not a valid answer"},
+		{"no audience with another city", withOtherCities(noAudience, `"Ankara"`), "other_cities doesn't belong here"},
+		{"unsupported with another city", withOtherCities(cannotFilterBy(`"women"`), `"Ankara"`), "other_cities doesn't belong here"},
+
 		{"unsupported with a rule", `{"answer":"unsupported","parts":["women"],"rule":` + rule(inIstanbul) + `}`, "rule doesn't belong here"},
 	}
 	for _, tt := range tests {
@@ -121,6 +133,11 @@ func TestParseAnswerRejects(t *testing.T) {
 
 func ruleAnswer(conditions ...string) string {
 	return `{"answer":"rule","rule":` + rule(conditions...) + `}`
+}
+
+// withOtherCities adds cities that aren't about the audience to an answer.
+func withOtherCities(answer, cities string) string {
+	return strings.TrimSuffix(answer, "}") + `,"other_cities":[` + cities + `]}`
 }
 
 func cannotFilterBy(parts string) string {

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -41,8 +43,20 @@ func run(getenv func(string) string) error {
 	if err != nil {
 		return err
 	}
-	slog.Info("API started", "addr", ln.Addr().String())
-	return http.Serve(ln, api.NewHandler(db, llm.Mock{}, slog.Default()))
+	model, name := chooseModel(getenv, slog.Default())
+	slog.Info("API started", "model", cmp.Or(name, "mock"), "addr", ln.Addr().String())
+	return http.Serve(ln, api.NewHandler(db, model, name, slog.Default()))
+}
+
+// chooseModel returns Claude and the model's name if there is a key, or else the mock and no name. Nothing
+// else decides between them, so a failure of Claude never leads to the mock.
+func chooseModel(getenv func(string) string, logger *slog.Logger) (api.Model, string) {
+	key := strings.TrimSpace(getenv("ANTHROPIC_API_KEY"))
+	if key == "" {
+		return llm.Mock{}, ""
+	}
+	name := cmp.Or(getenv("CLAUDE_MODEL"), llm.DefaultModel)
+	return llm.NewClaude(key, name, logger), name
 }
 
 // listen opens the address in API_ADDR. An empty address is an error, because Go would otherwise

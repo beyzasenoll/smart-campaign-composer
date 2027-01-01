@@ -1,13 +1,8 @@
 <script setup lang="ts">
 import type { Answer, Failure } from './askAudience'
+import exampleBriefs from './exampleBriefs.json'
 
 defineProps<{ result: Answer | Failure }>()
-
-const exampleBriefs = [
-  'Remind customers in Istanbul who abandoned their cart in the last 30 days. Offer 30% off.',
-  "Tell customers who haven't bought anything in the last 60 days about free shipping.",
-  'Offer 20% off to all customers.',
-]
 
 const problems: Record<Failure['error'], { title: string; advice: string }> = {
   model_failed: { title: "The model didn't answer.", advice: 'Your brief is still here. Try again in a moment.' },
@@ -15,6 +10,11 @@ const problems: Record<Failure['error'], { title: string; advice: string }> = {
     title: 'The model gave no usable answer.',
     advice: 'Try again, or say in simpler words who should get the message.',
   },
+  model_changed: {
+    title: 'The model has changed since you opened this page.',
+    advice: 'Your brief has not been read yet. See above who reads it now, then send it again.',
+  },
+  brief_refused: { title: 'The model refused to answer this brief.', advice: 'Reword it and try again.' },
   database_unavailable: {
     title: "The customer data isn't available right now.",
     advice: 'Your brief is still here. Try again in a moment.',
@@ -29,6 +29,13 @@ const problems: Record<Failure['error'], { title: string; advice: string }> = {
 }
 
 const format = (count: number) => count.toLocaleString('en-US')
+
+const cityList = new Intl.ListFormat('en-US')
+function notUsed(cities: string[]) {
+  return cities.length === 1
+    ? `${cities[0]} is in your brief, but wasn't used to choose people.`
+    : `${cityList.format(cities)} are in your brief, but weren't used to choose people.`
+}
 </script>
 
 <template>
@@ -58,7 +65,7 @@ const format = (count: number) => count.toLocaleString('en-US')
       <h3>The brief doesn't say who should get the message.</h3>
       <p>Add that, or write "all customers" if you mean everyone. For example:</p>
       <ul class="examples">
-        <li v-for="example in exampleBriefs" :key="example">{{ example }}</li>
+        <li v-for="example in exampleBriefs.examples" :key="example">{{ example }}</li>
       </ul>
     </template>
 
@@ -70,6 +77,7 @@ const format = (count: number) => count.toLocaleString('en-US')
           <li v-for="condition in result.conditions" :key="condition">{{ condition }}</li>
         </ul>
       </template>
+      <p v-if="result.otherCities" class="other-cities">{{ notUsed(result.otherCities) }}</p>
 
       <dl>
         <div class="main">
@@ -128,6 +136,10 @@ dt,
 
 dd {
   margin: 0;
+  font-weight: 600;
+}
+
+.other-cities {
   font-weight: 600;
 }
 

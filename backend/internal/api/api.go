@@ -8,8 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/content"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
 )
@@ -17,13 +16,35 @@ import (
 // readyTimeout is how long /readyz waits for the database.
 const readyTimeout = time.Second
 
-// NewHandler returns the handler for all API routes.
-func NewHandler(db *pgxpool.Pool, model segment.Model, logger *slog.Logger) http.Handler {
+// Database is what the API needs of a connection pool.
+type Database interface {
+	segment.Database
+	Ping(ctx context.Context) error
+}
+
+// Model reads the briefs: it chooses the audience and writes the texts.
+type Model interface {
+	segment.Model
+	content.Model
+}
+
+// NewHandler returns the handler for all API routes. The name is the one of the Claude model, or empty for
+// the mock.
+//
+// Browsers let any website send requests to this computer. Those are refused, because a brief costs money.
+func NewHandler(db Database, model Model, modelName string, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	mux.HandleFunc("GET /readyz", handleReadyz(db, logger))
-	mux.HandleFunc("POST /api/audience", handleAudience(db, model, logger))
-	return mux
+	reader := newReader(modelName)
+	mux.HandleFunc("GET /api/model", handleModel(reader))
+	mux.HandleFunc("POST /api/audience", handleAudience(db, model, reader, logger))
+	mux.HandleFunc("POST /api/drafts", handleDrafts(db, model, reader, logger))
+	mux.HandleFunc("POST /api/drafts/check", handleCheck(db, logger))
+
+	protection := http.NewCrossOriginProtection()
+	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeError(w, wrongOrigin) }))
+	return protection.Handler(mux)
 }
 
 // handleHealthz reports that the process is running. It must not check the database: that is what
@@ -34,7 +55,7 @@ func handleHealthz(w http.ResponseWriter, _ *http.Request) {
 
 // handleReadyz reports whether the API can query the database. The reason for a failure is only in
 // the log.
-func handleReadyz(db *pgxpool.Pool, logger *slog.Logger) http.HandlerFunc {
+func handleReadyz(db Database, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
 		defer cancel()
@@ -49,6 +70,24 @@ func handleReadyz(db *pgxpool.Pool, logger *slog.Logger) http.HandlerFunc {
 		}
 		writeStatus(w, http.StatusOK, "ok")
 	}
+}
+
+// handleModel says who reads the briefs, so that the marketer knows it before sending one.
+func handleModel(reader reader) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, reader) }
+}
+
+// reader says who reads the briefs. The page sends it back with each brief, see briefRequest.
+type reader struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitzero"` // empty for the mock
+}
+
+func newReader(modelName string) reader {
+	if modelName == "" {
+		return reader{Provider: "mock"}
+	}
+	return reader{"claude", modelName}
 }
 
 func writeStatus(w http.ResponseWriter, code int, status string) {

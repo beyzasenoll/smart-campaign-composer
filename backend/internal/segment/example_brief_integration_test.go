@@ -56,6 +56,24 @@ func TestCountExampleBriefOnFakeData(t *testing.T) {
 		t.Errorf("audience = %+v, want people on both channels and some who can't be reached", chosen)
 	}
 
+	// The texts are checked for exactly the people who were counted.
+	r, err := segment.Parse([]byte(rule(inIstanbul, recentCart, notBought)), knownCities)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	groups, err := segment.Recipients(t.Context(), conn, r, now)
+	if err != nil {
+		t.Fatalf("Recipients: %v", err)
+	}
+	bySMS, byEmail := 0, 0
+	for _, g := range groups {
+		bySMS += g.BySMS
+		byEmail += g.ByEmail
+	}
+	if bySMS != chosen.BySMS || byEmail != chosen.ByEmail {
+		t.Errorf("recipients = %d by SMS and %d by email, want %d and %d", bySMS, byEmail, chosen.BySMS, chosen.ByEmail)
+	}
+
 	for _, other := range []struct {
 		meaning       string
 		conditions    []string

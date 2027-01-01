@@ -2,6 +2,7 @@ package segment
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -20,18 +21,40 @@ func Fold(text string) string {
 	return plainLetters.Replace(text)
 }
 
-// checkCities refuses an audience that ignores a city in the brief. It can't tell what the city means, so
-// it also refuses "everyone" for "Tell everyone about our new shop in Istanbul".
+// What can follow the name of a city in Turkish, in folded letters. The parts come in this order, and each one
+// is optional: "Bursa-li-lar-imiz-dan", "Bursa-miz-da-ki-ler-imiz-e", "Ankara-da-yken", "Ankara-li-ysaniz".
+//
+// An ending that is missing here is dangerous, because a model could ignore the city unnoticed. One that is too
+// many only makes the model answer again.
+const (
+	possessive = `(?:[iu]?m(?:[iu]z)?|[iu]?n[iu]z)?`                                // my, our, your
+	caseEnding = `(?:n?[dt][ae]n?|[yn]?[aeiu]|n?[iu]n|y?l[ae]|c[ae])?`              // in, from, to, of, with
+	verbEnding = `(?:yken|ys[ae](?:[mk]|n(?:[iu]z)?)?|y[iu][mz]|s[iu]n(?:[iu]z)?)?` // while, if, am, are
+
+	turkishEnding = `(?:l[iu])?(?:l[ae]r)?` + possessive + `(?:[dt][ae]ki(?:l[ae]r)?` + possessive + `)?` + caseEnding + verbEnding
+)
+
+// namesCity reports whether a text contains the city as a word of its own, or with a Turkish ending.
+func namesCity(text, city string) bool {
+	words := strings.FieldsFunc(Fold(text), func(r rune) bool { return !unicode.IsLetter(r) })
+	pattern := regexp.MustCompile(`(?:^| )` + regexp.QuoteMeta(Fold(city)) + turkishEnding + `(?: |$)`)
+	return pattern.MatchString(strings.Join(words, " "))
+}
+
+// checkCities refuses an audience that ignores a city in the brief. Only the model can tell that a city
+// isn't about the audience, as in "Tell everyone about our new shop in Istanbul". It has to say so, and the
+// marketer sees it.
 func checkCities(brief string, answer Answer, cities []string) error {
 	if answer.Type != AnswerRule && answer.Type != AnswerEveryone {
 		return nil
 	}
-	words := " " + strings.Join(strings.FieldsFunc(Fold(brief), func(r rune) bool { return !unicode.IsLetter(r) }), " ")
 	for _, city := range cities {
-		named := strings.Contains(words, " "+Fold(city)) // also with an ending, as in "Istanbulda"
-		used := slices.ContainsFunc(answer.Rule.conditions, func(c condition) bool { return slices.Contains(c.cities, city) })
-		if named && !used {
-			return fmt.Errorf("the brief names the city %q, but the audience ignores it", city)
+		named, listed := namesCity(brief, city), slices.Contains(answer.OtherCities, city)
+		switch {
+		case named && !listed && !answer.Rule.uses(city):
+			return fmt.Errorf("the brief names the city %q, but it is neither in a condition nor in other_cities", city)
+		case listed && !named:
+			return fmt.Errorf("other_cities lists %q, which isn't in the brief", city)
 		}
 	}
 	return nil

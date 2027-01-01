@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/llm"
 )
 
 // Nothing listens on port 1, so this database is always down.
@@ -87,6 +90,39 @@ func TestProgramStartsWhileDatabaseIsDown(t *testing.T) {
 	}
 	if strings.Contains(log.Text(), "planted") {
 		t.Errorf("log contains connection details: %q", log.Text())
+	}
+}
+
+func TestChooseModel(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		key, model string
+		want       string // empty for the mock
+	}{
+		{"no key", "", "", ""},
+		{"no key, but a model", "", "claude-opus-5-6", ""},
+		{"blank key", " \n", "", ""},
+		{"key", "planted-key", "", "claude-sonnet-5-6"},
+		{"key and model", "planted-key", "claude-opus-5-6", "claude-opus-5-6"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			model, name := chooseModel(func(key string) string {
+				return map[string]string{"ANTHROPIC_API_KEY": tt.key, "CLAUDE_MODEL": tt.model}[key]
+			}, slog.New(slog.DiscardHandler))
+			if name != tt.want {
+				t.Errorf("name = %q, want %q", name, tt.want)
+			}
+			if _, isMock := model.(llm.Mock); isMock != (tt.want == "") {
+				t.Errorf("model = %T for the name %q", model, name)
+			}
+			if _, isClaude := model.(*llm.Claude); isClaude != (tt.want != "") {
+				t.Errorf("model = %T for the name %q", model, name)
+			}
+		})
 	}
 }
 

@@ -1,30 +1,57 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
+import CampaignDrafts from '../drafts/CampaignDrafts.vue'
 import AudienceResult from './AudienceResult.vue'
+import exampleBriefs from './exampleBriefs.json'
 import { useAudience } from './useAudience'
+import { useModel } from './useModel'
 
 // The API checks this too.
 const maxCharacters = 2000
 
 const brief = ref('')
-const { result, waiting, send } = useAudience(brief)
+const { model, refresh } = useModel()
+// Nobody but the marketer can write edited texts again, so they stay when the brief changes.
+const drafts = useTemplateRef('drafts')
+const { result, outdated, waiting, send } = useAudience(brief, () => drafts.value?.edited ?? false)
 
 // Counts "🙂" as one character, like the API. brief.length would say two.
 const characters = computed(() => [...brief.value].length)
 const tooLong = computed(() => characters.value > maxCharacters)
-const canSend = computed(() => !waiting.value && !tooLong.value && brief.value.trim() !== '')
+const canSend = computed(() => model.value && !waiting.value && !tooLong.value && brief.value.trim() !== '')
 
+/** What the messages are written for, if the audience has someone who can be reached. */
+const selection = computed(() => {
+  const found = result.value
+  return found && 'audience' in found && found.audience.reachable > 0 ? found.selection : undefined
+})
+const whyNoDrafts = computed(() =>
+  result.value && 'audience' in result.value ? 'nobody can be reached' : 'there is no audience',
+)
+
+// A new audience also gets new messages.
 function submit() {
-  if (canSend.value) send()
+  if (canSend.value && model.value && (drafts.value?.mayReplace() ?? true)) send(model.value)
 }
+
+watch(result, (latest) => {
+  if (latest && 'error' in latest && latest.error === 'model_changed') refresh()
+})
 </script>
 
 <template>
   <section aria-labelledby="audience">
     <h2 id="audience">Find an audience</h2>
-    <p class="mock-note">
-      A mock model reads the brief, not the real Claude. It understands only simple wording, and names the words it
-      can't use.
+    <p class="model-note">
+      <template v-if="!model">Checking which model will read your brief…</template>
+      <template v-else-if="model.provider === 'mock'">
+        A mock model reads the brief, not the real Claude. It understands only simple wording, and names the words it
+        can't use.
+      </template>
+      <template v-else>
+        Claude ({{ model.model }}) reads the brief, so it is sent to Anthropic. Don't write personal data about your
+        customers in it.
+      </template>
     </p>
 
     <form @submit.prevent="submit">
@@ -34,7 +61,7 @@ function submit() {
         v-model="brief"
         rows="5"
         aria-describedby="brief-length"
-        placeholder="Remind shoppers in Istanbul who left items in their basket in the last 30 days without buying. Offer 30% off, and sound friendly and brief."
+        :placeholder="exampleBriefs.placeholder"
       ></textarea>
       <div class="actions">
         <span id="brief-length" :class="{ bad: tooLong }">
@@ -46,13 +73,27 @@ function submit() {
 
     <div aria-live="polite">
       <p v-if="waiting">Finding the audience…</p>
-      <AudienceResult v-else-if="result" :result="result" />
+      <template v-else-if="result && !outdated">
+        <AudienceResult :result="result" />
+        <p v-if="!selection">No messages are written, because {{ whyNoDrafts }}.</p>
+      </template>
     </div>
+
+    <!-- It disappears with the audience, and stops its request then. Both stay if texts have been edited. -->
+    <CampaignDrafts
+      v-if="selection"
+      ref="drafts"
+      :brief="brief"
+      :selection="selection"
+      :model="model"
+      :outdated="outdated"
+      @model-changed="refresh"
+    />
   </section>
 </template>
 
 <style scoped>
-.mock-note {
+.model-note {
   padding: 0.5rem 0.75rem;
   border-left: 3px solid var(--neutral);
   color: var(--neutral);
@@ -68,16 +109,6 @@ label {
   font-weight: 600;
 }
 
-textarea {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  font: inherit;
-  resize: vertical;
-}
-
 .actions {
   display: flex;
   align-items: center;
@@ -89,20 +120,5 @@ textarea {
 .bad {
   color: var(--bad);
   font-weight: 600;
-}
-
-button {
-  padding: 0.5rem 1rem;
-  border: 0;
-  border-radius: 0.5rem;
-  background: var(--text);
-  color: #ffffff;
-  font: inherit;
-  cursor: pointer;
-}
-
-button:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 </style>

@@ -1,0 +1,39 @@
+# Everything `make eval` needs. It asks the real Claude, which costs money. It has its own database, so it
+# never touches the data of the application.
+name: campaign-composer-eval
+
+services:
+  database:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_PASSWORD: local-only
+    tmpfs: /var/lib/postgresql # in memory, so nothing is left behind
+    healthcheck:
+      # Over TCP, because the image runs a temporary server without TCP while it prepares itself.
+      test: pg_isready -h 127.0.0.1 -U postgres
+      interval: 1s
+      retries: 60
+
+  # Creates new fake customers for every run. With old ones, nobody would have a cart from the last 30 days.
+  setup:
+    build: backend
+    command: setup
+    environment:
+      DATABASE_URL: &database-url postgres://postgres:local-only@database:5432/postgres?sslmode=disable
+    depends_on:
+      database:
+        condition: service_healthy
+
+  eval:
+    build: backend
+    command: eval
+    environment:
+      DATABASE_URL: *database-url
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-5-6}
+    volumes:
+      - ./backend/evals/results:/results
+    working_dir: /results
+    depends_on:
+      setup:
+        condition: service_completed_successfully

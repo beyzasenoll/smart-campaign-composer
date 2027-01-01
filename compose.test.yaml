@@ -12,7 +12,10 @@ services:
     volumes:
       - ./scripts:/scripts:ro
       - ./compose.yaml:/project/compose.yaml:ro
+      - ./compose.eval.yaml:/project/compose.eval.yaml:ro
+      - ./compose.test.yaml:/project/compose.test.yaml:ro
       - ./.env.example:/project/.env.example:ro
+      - ./backend:/project/backend:ro
     working_dir: /scripts
     command: python -B -m unittest -v test_export_sessions test_settings
 
@@ -33,6 +36,7 @@ services:
       TEST_DATABASE_URL: postgres://postgres:test@database:5432/postgres
     volumes:
       - ./backend:/backend:ro
+      - ./frontend/src/audience/exampleBriefs.json:/frontend/src/audience/exampleBriefs.json:ro
       - go-build-cache:/root/.cache/go-build
     working_dir: /backend
     # -count=1: Go can't tell that a database changed, so it must not reuse old results.

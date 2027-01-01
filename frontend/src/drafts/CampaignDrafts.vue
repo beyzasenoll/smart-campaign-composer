@@ -1,0 +1,170 @@
+<script setup lang="ts">
+import { computed, onMounted, watch } from 'vue'
+import type { Model } from '../audience/useModel'
+import DraftText from './DraftText.vue'
+import type { DraftError, Part, Problem } from './streamDrafts'
+import { useDrafts } from './useDrafts'
+
+const props = defineProps<{
+  brief: string
+  selection: unknown
+  model: Model | undefined
+  /** The marketer has changed the brief since these messages were written. */
+  outdated?: boolean
+}>()
+const emit = defineEmits<{ modelChanged: [] }>()
+
+const { draft, state, check, error, edited, start, edit, checkAgain } = useDrafts()
+
+const parts: { part: Part; name: string; channel: string; limit?: number; rows: number }[] = [
+  { part: 'sms', name: 'SMS', channel: 'SMS', limit: 160, rows: 3 },
+  { part: 'subject', name: 'Email subject', channel: 'email', limit: 80, rows: 1 },
+  { part: 'body', name: 'Email body', channel: 'email', rows: 10 },
+]
+const names: Record<Part, string> = { sms: 'The SMS', subject: 'The email subject', body: 'The email body' }
+
+const errors: Record<DraftError, string> = {
+  model_failed: "The model didn't finish the messages. Try again in a moment.",
+  invalid_answer: 'The model gave no usable answer. Try again.',
+  model_changed: 'The model has changed, so it has not read your brief yet. See above who reads it now, then start again.',
+  brief_refused: 'The model refused to write for this brief. Reword the brief, or try again.',
+  nobody_reachable: 'Nobody in this audience can be reached anymore. Find the audience again.',
+  database_unavailable: "The customer data isn't available right now. Try again in a moment.",
+  brief_too_long: 'The brief is too long.',
+  draft_too_long: 'The texts are far too long. Shorten them.',
+  brief_empty: 'The brief is empty.',
+  invalid_request: "The application couldn't read the request. Reload the page and try again.",
+  disconnected: 'The connection to the application broke off. Check the system status below, then try again.',
+}
+
+// An older check says nothing about the texts as they are now, and no check says anything about a new brief.
+const ready = computed(() => !props.outdated && state.value === 'checked' && check.value!.ready)
+const bad = computed(() => props.outdated || state.value === 'uncheckable' || state.value === 'failed' || (state.value === 'checked' && !ready.value))
+
+const started = computed(() => parts.some(({ part }) => draft.value[part] !== ''))
+const status = computed(() => {
+  if (props.outdated) {
+    return "Outdated: you have changed the brief since these messages were written. They can't be approved like this. Find the audience again to get new ones, or undo the change to the brief."
+  }
+  switch (state.value) {
+    case 'writing':
+      return started.value
+        ? 'The model is still writing. These texts are not checked yet.'
+        : 'The model is working on the messages…'
+    case 'correcting':
+      return started.value
+        ? 'The model is writing the draft again. These texts are not checked yet.'
+        : 'The draft had a problem, so the model is correcting it…'
+    case 'checking':
+      return 'Checking your change…'
+    case 'checked':
+      return ready.value
+        ? 'Ready: the texts fit for every recipient. They are not approved, and nothing has been sent.'
+        : 'Not ready. Correct these problems first:'
+    case 'uncheckable':
+      return `This version couldn't be checked. ${errors[error.value!]}`
+    case 'failed':
+      return errors[error.value!]
+  }
+})
+
+const format = (count: number) => count.toLocaleString('en-US')
+const people = (count: number) => (count === 1 ? '1 person' : `${format(count)} people`)
+
+function describe(problem: Problem) {
+  const name = names[problem.part]
+  switch (problem.kind) {
+    case 'empty':
+      return `${name} is empty.`
+    case 'line_break':
+      return `${name} has a line break.`
+    case 'unknown_variable':
+      return `${name} contains "${problem.found}". Only {{first_name}} and {{city}} can be filled in, and braces can't be used for anything else.`
+    case 'too_long': {
+      const length = `${format(problem.longest!)} characters, and ${format(problem.limit!)} are allowed`
+      return problem.people
+        ? `${name} is too long for ${people(problem.people)}. With their data filled in, it has up to ${length}.`
+        : `${name} is too long. It has ${length}.`
+    }
+  }
+}
+
+function write() {
+  if (props.model) start({ brief: props.brief, reader: props.model, audience: props.selection })
+}
+
+/** Asks the marketer before edited texts are lost. Without edits, there is nothing to ask. */
+function mayReplace() {
+  return !edited.value || window.confirm('The model will write all three texts again, and your changes will be lost. Continue?')
+}
+
+function writeAgain() {
+  if (mayReplace()) write()
+}
+
+defineExpose({ edited, mayReplace })
+
+onMounted(write)
+watch(error, (latest) => {
+  if (latest === 'model_changed') emit('modelChanged')
+})
+</script>
+
+<template>
+  <section class="drafts" aria-labelledby="drafts">
+    <h2 id="drafts">Messages</h2>
+    <p role="status" :class="{ bad, good: ready }">{{ status }}</p>
+
+    <!-- During a new check, the old result stays in gray. Otherwise the page would jump while typing. -->
+    <div :class="{ old: outdated || state !== 'checked' }">
+      <ul v-if="check && !check.ready" class="problems">
+        <li v-for="(problem, i) in check.problems" :key="i">{{ describe(problem) }}</li>
+      </ul>
+      <p v-if="check?.split" class="warning">
+        Phone networks will split this SMS for {{ people(check.split.people) }}, into up to {{ check.split.parts }} parts.
+        That can cost more. It happens with long texts, and with letters such as "ş" or emojis already after 70
+        characters.
+      </p>
+    </div>
+    <!-- A model would read the old brief, so an outdated draft has no buttons. -->
+    <button v-if="!outdated && state === 'uncheckable'" type="button" @click="checkAgain">Check again</button>
+    <button v-else-if="!outdated && bad" type="button" :disabled="!model" @click="writeAgain">Write the messages again</button>
+
+    <div :class="{ 'old-previews': outdated || (check && state !== 'checked') }">
+      <template v-for="{ part, ...details } in parts" :key="part">
+        <DraftText
+          v-if="check || draft[part] !== ''"
+          v-bind="details"
+          :text="draft[part]"
+          :checked="check !== undefined"
+          :preview="check?.preview[part]"
+          @edit="(text) => edit(part, text)"
+        />
+      </template>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.drafts {
+  margin-top: 1.5rem;
+}
+
+.good {
+  color: var(--good);
+}
+
+.bad {
+  color: var(--bad);
+}
+
+.warning {
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--neutral);
+}
+
+.old,
+.old-previews :deep(.preview) {
+  opacity: 0.5;
+}
+</style>

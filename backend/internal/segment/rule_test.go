@@ -266,6 +266,10 @@ func rule(conditions ...string) string {
 	return `{"conditions":[` + strings.Join(conditions, ",") + `]}`
 }
 
+func operator(field, name, values string) string {
+	return `{"field":"` + field + `","operator":"` + name + `"` + values + `}`
+}
+
 func cityIn(cities string) string {
 	return `{"field":"city","operator":"in","cities":[` + cities + `]}`
 }

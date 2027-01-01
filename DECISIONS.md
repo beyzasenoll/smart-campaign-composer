@@ -458,7 +458,8 @@ model must never run.
 - If the brief names a city from our data and the audience ignores it, the answer is invalid. "Everyone"
   for a brief about customers in Istanbul would reach about three times as many people. The model gets
   its second attempt with this reason, and then the marketer sees an error. AC-21 in
-  `docs/specs/02-audience-rules.md` describes the check.
+  `docs/specs/02-audience-rules.md` describes the check. D-19 adds a way for the model to name cities that
+  aren't about the audience.
 - Our code can't check whether an answer fits the rest of the brief. The page therefore shows the audience
   in plain words with its size, a person has to approve it, and Claude's answers need evals.
 - Tests that need bad or slow answers use their own fake model. No special words in a brief trigger
@@ -494,8 +495,12 @@ Istanbul" selects people in Istanbul. The page shows the rule in words, so the m
 - The backend turns each condition into words. They stand next to its SQL, so a new condition can't be
   added without thinking about both.
 - Errors have a fixed code, such as `database_unavailable`. The page has the title and the advice for each.
+- The API refuses requests from other websites with `http.CrossOriginProtection` from Go's standard library.
+  Browsers let any website send requests to this computer, and each one could cost money. nginx passes on the
+  original `Host`, because older browsers are recognized only by comparing it with `Origin`. This doesn't replace
+  a login, and programs on this computer can still use the API.
 - The page waits at most 35 seconds, a little longer than the API needs at most. When the marketer changes
-  the brief, the running request is canceled and its result disappears.
+  the brief, the running request is canceled and its result disappears. Edited texts stay, see A-20.
 - The note about the mock is fixed text. It becomes an answer of the API when there is a second model.
 
 **Alternatives**
@@ -505,3 +510,119 @@ Istanbul" selects people in Istanbul. The page shows the rule in words, so the m
   streaming (D-4).
 
 **Cost:** Translating the page would also mean changing the backend.
+
+## D-18: Claude Sonnet 5.6 through the official Go SDK
+
+**Date:** 2027-01-01
+
+**Decision**
+- The default model is `claude-sonnet-5-6` at `medium` effort. `CLAUDE_MODEL` changes it. The setting isn't
+  called `ANTHROPIC_MODEL`, because Claude Code reads that name too, and Docker Compose prefers the value
+  from the developer's shell.
+- We use `anthropic-sdk-go`. It brings 1 direct and 18 indirect modules (v2.27.0), and handles streaming,
+  repeated requests and error types.
+- Without `ANTHROPIC_API_KEY`, the mock answers. With a key, a failure of Claude is an error. Switching to
+  the mock would show an audience that Claude never saw.
+- The page sends the name of the model it shows with every brief, and the API refuses the brief if another
+  model would read it. Otherwise, after a restart with a key, a page that says "mock" would send briefs to
+  Anthropic. Asking the API every few seconds would only make that less likely.
+- When Claude refuses a brief, the marketer is asked to reword it. No other model steps in.
+- Claude gets the brief, our cities and the variable names, never anything about a customer. The brief is
+  passed as data, and Claude has no tools.
+
+**Alternatives** (prices per million tokens, input and output; costs are our estimate for 3,000 input and
+1,500 output tokens per campaign)
+
+| Model | Price | Per campaign | Why not the default |
+|---|---|---|---|
+| Opus 5.6 | $4 / $20 | about $0.04 | Twice the price, slower, and Anthropic must keep the briefs for 30 days. The first choice if the evals show that Sonnet isn't good enough |
+| Haiku 5.5 | $0.10 / $0.50 | about $0.001 | Fastest and cheapest, but meant for simpler tasks. Worth it if the evals show the same quality |
+| Fable 5.2 | $8 / $40 | about $0.08 | Made for much harder work |
+
+Sonnet costs $2 / $10, about $0.02 per campaign.
+
+- **Our own small client:** no new modules, but we would write and test streaming and retries ourselves.
+- **Another model when Claude refuses:** the API offers it, but as a beta feature, and we would have to
+  evaluate that model too. The evals count refusals, so we can look at it again.
+- **Prompt caching:** saves little, because our prompts are short and rarely sent twice within minutes.
+
+**Cost:** We don't know yet how good Sonnet is at this. The evals have to show it. With a key, every brief
+goes to Anthropic and costs money.
+
+## D-19: Claude answers in JSON, and drafts are streamed in the answer to one request
+
+**Date:** 2027-01-01
+
+**Decision**
+- Both requests to Claude use a JSON schema. It makes wrong answers rare, but our own checks decide: the
+  API doesn't enforce lengths, and an answer can be refused or cut off.
+- The schema is built from the same list of conditions as our check, so the two can't drift apart.
+- The brief is sent as a value inside JSON, apart from our instructions. No text in it can end that value and
+  pretend to be something else. Whether Claude still follows such text is what the evals check.
+- The audience answer also lists cities from our data that the brief names for another reason:
+  `"other_cities": ["Istanbul"]`.
+- The audience comes first, and the drafts need a second request. Nothing is written for an audience that
+  isn't valid, and a mistake can be traced to one of the two prompts.
+- Drafts are streamed in the order SMS, subject, email body. They count as unchecked until the answer is
+  complete.
+- The page sends one POST request, and the drafts are its answer, as Server-Sent Events. D-4 expected a
+  separate request to start, because `EventSource` can only send GET. Reading the answer with `fetch`
+  avoids that and needs no stored state. If the connection breaks, the marketer starts again.
+- Campaigns aren't saved yet. The page sends the audience rule back with each request, and the backend
+  checks it like an answer from a model. Approval must not rely on a rule from the browser.
+- The page doesn't read this rule. The API sends it as `selection`, including the cities that aren't about the
+  audience, so every check from the first request can run again.
+- Before the first event, a problem is a normal HTTP error. After it, the status 200 is already sent, so the
+  problem is an event of its own, `failed`.
+- If a draft breaks a rule, Claude gets one more try with the reason. If the second one does too, the
+  marketer sees it with its problems, because a text can be corrected by hand. An audience can't.
+- After an edit, the page asks the backend to check all three texts, 0.4 seconds after the last key. No model
+  takes part. The rules exist only once, in Go, and only the backend knows the recipients. Each text comes back
+  as the recipient with the longest result would get it.
+
+**Alternatives**
+- **Plain text with markers between the parts:** streams every part word by word, but nothing guarantees
+  the structure.
+- **Audience and drafts in one request:** cheaper and faster, but Claude would write for an audience that
+  nobody has checked.
+- **Saving the campaign now:** the browser would only need its number. This belongs to approval, which
+  decides what is saved and when.
+
+**Cost:** Inside JSON, Claude sends a text in one piece until it is about 200 bytes long. The SMS and the
+subject each appear at once, and only the email body grows on the page.
+With `npm run dev`, the page notices a broken connection only after 65 seconds, because Vite's proxy doesn't
+pass it on.
+
+## D-20: Evals with fixed expectations, outside the tests
+
+**Date:** 2027-01-01
+
+**Decision**
+- For now, 10 invented briefs in `backend/evals/`: 5 for audiences and 5 for drafts, each run once. The full sets,
+  28 and 12 briefs run three times each, are optional and come later if at all.
+- Code grades them. An audience is compared with the expected rule, and with the people it finds in the
+  fake data. Drafts are checked for limits, variables, language, the discount, and facts that aren't in the
+  brief. Rating the tone of a few by hand is optional.
+- The targets are in `docs/specs/03-claude-audience-and-content.md`, set before the first run.
+- `make eval` is separate from `make test` and costs money. A person approves every run and has to name the
+  set, so nobody pays for the wrong one by accident. It uses a new database each time, because nobody in old
+  fake data has a cart from the last 30 days.
+- The draft briefs come with a fixed audience, so a run pays only for the texts. Code can't notice a fact
+  that is invented in words, such as "only today". A person has to read the texts for that.
+- Results are saved with the model, prompt version, tokens, cost and time. The prompt version is calculated
+  from the instructions and the schema, so nobody can forget to change it.
+
+**Alternatives**
+- **A second model as the judge:** can rate the tone of many drafts, but has to be checked against people
+  first. Consider it if rating by hand becomes too slow.
+- **Evals inside `make test`:** would need a key and internet access, cost money, and fail at random.
+
+**Cost:** Ten briefs, each run once, can show a serious problem, but they don't prove that Claude is
+reliable. They also can't tell two models apart. We wrote them ourselves, so real marketers may phrase
+things differently.
+
+**Known limitation:** Claude can assume something that the brief doesn't say, and our code only notices
+numbers, links, codes and placeholders. In the first run, the brief only mentioned a "new winter collection",
+and the email said "refresh your wardrobe". That is wrong if the shop doesn't sell clothes. The draft was still
+graded "right". The marketer has to read every text, and should name the products in the brief.
+The check for hidden instructions looks for typical words in the same way, so it can also miss some wordings.

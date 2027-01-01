@@ -44,20 +44,22 @@ func TestAudienceAnswers(t *testing.T) {
 	}{
 		{"rule", "Remind people in Istanbul who abandoned their cart.",
 			`{"answer":"rule","conditions":["live in Istanbul","haven't bought anything since they last added something to their cart"],` +
-				`"audience":{"matching":2,"reachable":1,"bySms":1,"byEmail":0}}`},
+				`"audience":{"matching":2,"reachable":1,"bySms":1,"byEmail":0},"selection":{"answer":"rule","rule":{"conditions":[{"field":"city","operator":"in","cities":["Istanbul"]},{"field":"last_purchase","operator":"not_since_last_cart_add"}]}}}`},
 		{"nobody matches", "Remind people who never bought anything and live in Ankara.",
 			`{"answer":"rule","conditions":["live in Ankara","have never bought anything"],` +
-				`"audience":{"matching":0,"reachable":0,"bySms":0,"byEmail":0}}`},
+				`"audience":{"matching":0,"reachable":0,"bySms":0,"byEmail":0},"selection":{"answer":"rule","rule":{"conditions":[{"field":"city","operator":"in","cities":["Ankara"]},{"field":"last_purchase","operator":"never"}]}}}`},
 		{"everyone", "Remind everyone.",
-			`{"answer":"everyone","audience":{"matching":3,"reachable":2,"bySms":1,"byEmail":1}}`},
+			`{"answer":"everyone","audience":{"matching":3,"reachable":2,"bySms":1,"byEmail":1},"selection":{"answer":"everyone"}}`},
 		{"unsupported", "Remind women in Istanbul.", `{"answer":"unsupported","parts":["women"],"cities":["Ankara","Istanbul"]}`},
+		{"invisible character in the city", `Remind every\u200bone in Anka\u200bra.`,
+			`{"answer":"rule","conditions":["live in Ankara"],"audience":{"matching":1,"reachable":1,"bySms":0,"byEmail":1},"selection":{"answer":"rule","rule":{"conditions":[{"field":"city","operator":"in","cities":["Ankara"]}]}}}`},
 		{"no audience", "Offer 30% off.", `{"answer":"no_audience"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			handler, log := newHandlerWithModel(t, databaseURL, llm.Mock{})
-			checkResponse(t, postAudience(handler, `{"brief":"`+tt.brief+`"}`), http.StatusOK, tt.want)
+			checkResponse(t, postAudience(handler, `{"reader":{"provider":"mock"},"brief":"`+tt.brief+`"}`), http.StatusOK, tt.want)
 			if log.Len() > 0 {
 				t.Errorf("log = %q, want nothing", log)
 			}
@@ -65,25 +67,37 @@ func TestAudienceAnswers(t *testing.T) {
 	}
 }
 
+// The marketer must see that a city from the brief wasn't used.
+func TestAudienceNamesOtherCities(t *testing.T) {
+	t.Parallel()
+
+	model := &fakeModel{answer: `{"answer":"everyone","other_cities":["Istanbul"]}`}
+	handler, _ := newHandlerWithModel(t, newShop(t), model)
+	checkResponse(t, postAudience(handler, `{"reader":{"provider":"mock"},"brief":"Tell everyone about our new shop in Istanbul."}`), http.StatusOK,
+		`{"answer":"everyone","otherCities":["Istanbul"],"audience":{"matching":3,"reachable":2,"bySms":1,"byEmail":1},"selection":{"answer":"everyone","other_cities":["Istanbul"]}}`)
+}
+
 func TestAudienceWithoutUsableAnswer(t *testing.T) {
 	t.Parallel()
 
 	databaseURL := newShop(t)
 	tests := []struct {
-		name    string
-		model   *fakeModel
-		want    string
-		wantLog string
+		name       string
+		model      *fakeModel
+		wantStatus int
+		want       string
+		wantLog    string
 	}{
-		{"failure", &fakeModel{err: errors.New("secret key, secret shoppers")}, "model_failed", "the model failed"},
-		{"invalid", &fakeModel{answer: `{"answer":"secret"}`}, "invalid_answer", "invalid answer twice"},
-		{"ignores the city", &fakeModel{answer: `{"answer":"everyone"}`}, "invalid_answer", "invalid answer twice"},
+		{"failure", &fakeModel{err: errors.New("secret key, secret shoppers")}, http.StatusBadGateway, "model_failed", "the model failed"},
+		{"invalid", &fakeModel{answer: `{"answer":"secret"}`}, http.StatusBadGateway, "invalid_answer", "invalid answer twice"},
+		{"ignores the city", &fakeModel{answer: `{"answer":"everyone"}`}, http.StatusBadGateway, "invalid_answer", "invalid answer twice"},
+		{"refused", &fakeModel{err: segment.ErrRefused}, http.StatusUnprocessableEntity, "brief_refused", "the model refused the brief"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			handler, log := newHandlerWithModel(t, databaseURL, tt.model)
-			checkResponse(t, postAudience(handler, `{"brief":"secret shoppers in Istanbul"}`), http.StatusBadGateway, `{"error":"`+tt.want+`"}`)
+			checkResponse(t, postAudience(handler, `{"reader":{"provider":"mock"},"brief":"secret shoppers in Istanbul"}`), tt.wantStatus, `{"error":"`+tt.want+`"}`)
 			checkLog(t, log, tt.wantLog)
 			if strings.Contains(log.String(), "secret") {
 				t.Errorf("log = %q, which contains the brief or what the model said", log)
@@ -103,7 +117,7 @@ func TestAudienceWhenModelIsTooSlow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"brief":"secret shoppers"}`)))
+	handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"reader":{"provider":"mock"},"brief":"secret shoppers"}`)))
 
 	checkResponse(t, rec, http.StatusBadGateway, `{"error":"model_failed"}`)
 	checkLog(t, log, "the model gave no answer in time")
@@ -134,7 +148,7 @@ func TestAudienceWhenDatabaseFails(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"brief":"secret shoppers"}`)))
+			handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"reader":{"provider":"mock"},"brief":"secret shoppers"}`)))
 
 			checkResponse(t, rec, http.StatusServiceUnavailable, `{"error":"database_unavailable"}`)
 			checkLog(t, log, tt.wantLog)
