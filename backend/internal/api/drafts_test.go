@@ -45,9 +45,10 @@ func (m *draftModel) WriteDraft(_ context.Context, _ content.Request, onPiece fu
 }
 
 const (
-	draftRequest = `{"brief":"Remind secret shoppers","reader":{"provider":"mock"},"audience":{"answer":"everyone"}}`
-	goodDraft    = `{"sms":"Hi {{first_name}}","subject":"News","body":"secret <b>\n"}`
-	goodCheck    = `{"ready":true,"problems":[],"preview":{"sms":"Hi Ada","subject":"News","body":"secret <b>\n"}}`
+	draftRequest  = `{"brief":"Remind secret shoppers","reader":{"provider":"mock"},"audience":{"answer":"everyone"}}`
+	goodDraft     = `{"sms":"Hi {{first_name}}","subject":"News","body":"secret <b>\n"}`
+	savedCampaign = `"campaign":{"id":1,"version":1,"bySms":1,"byEmail":1}`
+	goodCheck     = `{"ready":true,"problems":[],"preview":{"sms":"Hi Ada","subject":"News","body":"secret <b>\n"}}`
 )
 
 func newDraftHandler(db api.Database, model content.Model) (http.Handler, *bytes.Buffer) {
@@ -56,14 +57,12 @@ func newDraftHandler(db api.Database, model content.Model) (http.Handler, *bytes
 }
 
 func postDrafts(handler http.Handler, body string) *httptest.ResponseRecorder {
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/drafts", strings.NewReader(body)))
-	return rec
+	return send(handler, http.MethodPost, "/api/drafts", body)
 }
 
-func postCheck(handler http.Handler, body string) *httptest.ResponseRecorder {
+func send(handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/drafts/check", strings.NewReader(body)))
+	handler.ServeHTTP(rec, httptest.NewRequest(method, "http://localhost"+path, strings.NewReader(body)))
 	return rec
 }
 
@@ -76,7 +75,7 @@ func TestDraftsArriveAsEvents(t *testing.T) {
 	goodEvents := event("text", `{"part":"sms","text":"Hi {{first_"}`) +
 		event("text", `{"part":"sms","text":"name}}"}`) + event("text", `{"part":"subject","text":"News"}`) +
 		event("text", `{"part":"body","text":"secret <b>\n"}`) +
-		event("finished", `{"draft":`+goodDraft+`,"check":`+goodCheck+`}`)
+		event("finished", `{"draft":`+goodDraft+`,"check":`+goodCheck+`,`+savedCampaign+`}`)
 	long := `{"sms":"` + strings.Repeat("ş", 161) + `","subject":"{{x}}","body":"a"}`
 
 	tests := []struct {
@@ -93,7 +92,7 @@ func TestDraftsArriveAsEvents(t *testing.T) {
 				event("text", `{"part":"subject","text":"{{x}}"}`)+event("text", `{"part":"body","text":"a"}`)+"|", 2) +
 				event("finished", `{"draft":`+long+`,"check":{"ready":false,"problems":[`+
 					`{"part":"sms","kind":"too_long","limit":160,"longest":161,"people":1},`+
-					`{"part":"subject","kind":"unknown_variable","found":"{{x}}"}],"split":{"people":1,"parts":3},"preview":`+long+`}}`), ""},
+					`{"part":"subject","kind":"unknown_variable","found":"{{x}}"}],"split":{"people":1,"parts":3},"preview":`+long+`},`+savedCampaign+`}`), ""},
 		{"broken off", []draftReply{{[]string{`{"sms":"secret`}, errors.New("secret error")}},
 			event("text", `{"part":"sms","text":"secret"}`) + event("failed", `{"error":"model_failed"}`), "the model failed"},
 		{"refused halfway", []draftReply{{[]string{`{"sms":"secret`}, segment.ErrRefused}},
@@ -286,42 +285,33 @@ func TestAudienceCanBeSentBack(t *testing.T) {
 	}
 }
 
-func TestCheckEditedDraft(t *testing.T) {
+// Saving needs a campaign in the database, so the rest is in TestApproval.
+func TestSaveDraftRefused(t *testing.T) {
 	t.Parallel()
 
-	request := func(draft string) string {
-		return `{"brief":"Remind secret shoppers","audience":{"answer":"everyone"},"draft":` + draft + `}`
-	}
-	longBody := strings.Repeat("ş", 9000)
+	request := func(draft string) string { return `{"version":2,"draft":` + draft + `}` }
 	tests := []struct {
 		name       string
-		db         testdb.Fake
+		id         string
 		body       string
 		wantStatus int
 		want       string
 		wantLog    string // empty if nothing is logged
 	}{
-		{"ready", testdb.Fake{}, request(goodDraft), 200, goodCheck, ""},
-		{"not ready", testdb.Fake{}, request(`{"sms":"","subject":"b","body":"` + longBody + `"}`), 200,
-			`{"ready":false,"problems":[{"part":"sms","kind":"empty"},{"part":"body","kind":"too_long","limit":5000,"longest":9000}],` +
-				`"preview":{"subject":"b","body":"` + longBody + `"}}`, ""},
-		{"text missing", testdb.Fake{}, request(`{"sms":"a","subject":"b"}`), 200,
-			`{"ready":false,"problems":[{"part":"body","kind":"empty"}],"preview":{"sms":"a","subject":"b"}}`, ""},
-		{"endless", testdb.Fake{}, request(`{"sms":"` + strings.Repeat("a", 200_000) + `","subject":"b","body":"c"}`), 400, `{"error":"draft_too_long"}`, ""},
-		{"nobody can be reached", testdb.Fake{Empty: true}, request(goodDraft), 409, `{"error":"nobody_reachable"}`, ""},
-		{"database down", testdb.Fake{Err: errors.New("secret address")}, request(goodDraft), 503, `{"error":"database_unavailable"}`, "no check"},
-		{"no brief", testdb.Fake{}, `{"audience":{"answer":"everyone"},"draft":` + goodDraft + `}`, 400, `{"error":"brief_empty"}`, ""},
-		{"no audience", testdb.Fake{}, `{"brief":"Hello","draft":` + goodDraft + `}`, 400, `{"error":"invalid_request"}`, ""},
-		{"audience of another brief", testdb.Fake{}, `{"brief":"People in Istanbul","audience":{"answer":"everyone"},"draft":` + goodDraft + `}`, 400, `{"error":"invalid_request"}`, ""},
-		{"unknown value", testdb.Fake{}, request(`{"sms":"a","subject":"b","body":"c","approved":true}`), 400, `{"error":"invalid_request"}`, ""},
-		{"not JSON", testdb.Fake{}, `Hello`, 400, `{"error":"invalid_request"}`, ""},
+		{"endless", "1", request(`{"sms":"` + strings.Repeat("a", 200_000) + `","subject":"b","body":"c"}`), 400, "draft_too_long", ""},
+		{"database down", "1", request(goodDraft), 503, "database_unavailable", "no check"},
+		{"unknown value", "1", request(`{"sms":"a","subject":"b","body":"c","approved":true}`), 400, "invalid_request", ""},
+		{"text that PostgreSQL can't save", "1", request(`{"sms":"a\u0000","subject":"b","body":"c"}`), 400, "invalid_request", ""},
+		{"huge version", "1", `{"version":3000000000,"draft":` + goodDraft + `}`, 400, "invalid_request", ""},
+		{"not JSON", "1", `Hello`, 400, "invalid_request", ""},
+		{"no number", "one", request(goodDraft), 404, "unknown_campaign", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			model := &draftModel{}
-			handler, log := newDraftHandler(tt.db, model)
-			checkResponse(t, postCheck(handler, tt.body), tt.wantStatus, tt.want)
+			handler, log := newDraftHandler(testdb.Fake{Err: errors.New("secret address")}, model)
+			checkResponse(t, send(handler, http.MethodPut, "/api/campaigns/"+tt.id+"/draft", tt.body), tt.wantStatus, `{"error":"`+tt.want+`"}`)
 			if model.asked > 0 {
 				t.Error("the model was asked")
 			}
@@ -341,8 +331,8 @@ func TestCheckEditedDraftCanceledByClient(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		time.AfterFunc(time.Second, cancel)
 		start := time.Now()
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/drafts/check",
-			strings.NewReader(`{"brief":"Hello","audience":{"answer":"everyone"},"draft":`+goodDraft+`}`)))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPut, "http://localhost/api/campaigns/1/draft",
+			strings.NewReader(`{"version":2,"draft":`+goodDraft+`}`)))
 		if took := time.Since(start); took != time.Second {
 			t.Errorf("the database was asked for %v, want it to stop with the request after 1 second", took)
 		}

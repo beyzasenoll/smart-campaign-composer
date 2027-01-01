@@ -27,6 +27,7 @@ type errorCode string
 const (
 	invalidRequest      errorCode = "invalid_request"
 	wrongOrigin         errorCode = "wrong_origin"
+	wrongAddress        errorCode = "wrong_address"
 	modelChanged        errorCode = "model_changed"
 	briefEmpty          errorCode = "brief_empty"
 	briefTooLong        errorCode = "brief_too_long"
@@ -35,6 +36,13 @@ const (
 	modelFailed         errorCode = "model_failed"
 	invalidAnswer       errorCode = "invalid_answer"
 	nobodyReachable     errorCode = "nobody_reachable"
+	unknownCampaign     errorCode = "unknown_campaign"
+	oldVersion          errorCode = "old_version"
+	briefChanged        errorCode = "brief_changed"
+	notReady            errorCode = "not_ready"
+	recipientsChanged   errorCode = "recipients_changed"
+	notApproved         errorCode = "not_approved"
+	alreadyStarted      errorCode = "already_started"
 	databaseUnavailable errorCode = "database_unavailable"
 )
 
@@ -42,6 +50,7 @@ const (
 var statusCodes = map[errorCode]int{
 	invalidRequest:      http.StatusBadRequest,
 	wrongOrigin:         http.StatusForbidden,
+	wrongAddress:        http.StatusMisdirectedRequest,
 	modelChanged:        http.StatusConflict,
 	briefEmpty:          http.StatusBadRequest,
 	briefTooLong:        http.StatusBadRequest,
@@ -50,6 +59,13 @@ var statusCodes = map[errorCode]int{
 	modelFailed:         http.StatusBadGateway,
 	invalidAnswer:       http.StatusBadGateway,
 	nobodyReachable:     http.StatusConflict,
+	unknownCampaign:     http.StatusNotFound,
+	oldVersion:          http.StatusConflict,
+	briefChanged:        http.StatusConflict,
+	notReady:            http.StatusConflict,
+	recipientsChanged:   http.StatusConflict,
+	notApproved:         http.StatusConflict,
+	alreadyStarted:      http.StatusConflict,
 	databaseUnavailable: http.StatusServiceUnavailable,
 }
 

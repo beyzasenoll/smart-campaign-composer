@@ -117,7 +117,7 @@ func TestAudienceWhenModelIsTooSlow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"reader":{"provider":"mock"},"brief":"secret shoppers"}`)))
+	handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/api/audience", strings.NewReader(`{"reader":{"provider":"mock"},"brief":"secret shoppers"}`)))
 
 	checkResponse(t, rec, http.StatusBadGateway, `{"error":"model_failed"}`)
 	checkLog(t, log, "the model gave no answer in time")
@@ -148,7 +148,7 @@ func TestAudienceWhenDatabaseFails(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"reader":{"provider":"mock"},"brief":"secret shoppers"}`)))
+			handler.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/api/audience", strings.NewReader(`{"reader":{"provider":"mock"},"brief":"secret shoppers"}`)))
 
 			checkResponse(t, rec, http.StatusServiceUnavailable, `{"error":"database_unavailable"}`)
 			checkLog(t, log, tt.wantLog)

@@ -10,6 +10,7 @@ const rule = {
   audience: numbers,
   selection: { answer: 'rule', rule: 'whatever the API sent' },
 }
+const campaign = { id: 7, version: 1, bySms: 279, byEmail: 320 }
 const noNumbers = { matching: 0, reachable: 0, bySms: 0, byEmail: 0 }
 
 // Answers every request except those for the model and the drafts, which the page sends by itself.
@@ -23,7 +24,7 @@ beforeEach(async () => {
   fetchMock.mockReset()
   modelMock.mockReset().mockImplementation(() => answer(200, { provider: 'mock' }))
   draftsMock.mockReset().mockImplementation(noAnswer)
-  const mocks: Record<string, typeof fetchMock> = { '/api/model': modelMock, '/api/drafts': draftsMock, '/api/drafts/check': checkMock }
+  const mocks: Record<string, typeof fetchMock> = { '/api/model': modelMock, '/api/drafts': draftsMock, '/api/campaigns/7/draft': checkMock }
   vi.stubGlobal('fetch', (url: string, options: RequestInit) => (mocks[url] ?? fetchMock)(url, options))
   await open()
 })
@@ -339,7 +340,7 @@ describe('the drafts', () => {
     const confirm = vi.fn(() => agrees)
     vi.stubGlobal('confirm', confirm)
     const draft = { sms: 'a', subject: 'b', body: 'c' }
-    const finished = JSON.stringify({ draft, check: { ready: true, problems: [], preview: draft } })
+    const finished = JSON.stringify({ draft, check: { ready: true, problems: [], preview: draft }, campaign })
     draftsMock.mockImplementation(() => Promise.resolve(new Response(`event: finished\ndata: ${finished}\n\n`)))
     fetchMock.mockImplementation(() => answer(200, rule))
     await send()
@@ -360,9 +361,9 @@ describe('the drafts', () => {
     beforeEach(async () => {
       vi.useFakeTimers()
       vi.stubGlobal('confirm', confirm.mockReset())
-      checkMock.mockReset().mockImplementation(() => answer(200, check))
+      checkMock.mockReset().mockImplementation(() => answer(200, { check, campaign }))
       draftsMock.mockImplementation(() =>
-        Promise.resolve(new Response(`event: finished\ndata: ${JSON.stringify({ draft, check })}\n\n`)),
+        Promise.resolve(new Response(`event: finished\ndata: ${JSON.stringify({ draft, check, campaign })}\n\n`)),
       )
       fetchMock.mockImplementation(() => answer(200, rule))
       await send('first')
@@ -395,7 +396,7 @@ describe('the drafts', () => {
     test('can still be edited, and stay outdated after the check', async () => {
       await page.find('.drafts textarea').setValue('mine too')
       await vi.advanceTimersByTimeAsync(400)
-      expect(JSON.parse(checkMock.mock.calls[1]![1].body).brief).toBe('first')
+      expect(checkMock).toHaveBeenCalledTimes(2)
       expect(status()).toContain('Outdated')
       expect(page.find('.drafts').findAll('button')).toHaveLength(0)
     })
@@ -417,6 +418,39 @@ describe('the drafts', () => {
       expect(sms()).toBe('mine')
       expect(status()).toContain('Outdated')
     })
+  })
+
+  // Otherwise an approved campaign could stand next to another brief.
+  test('lock the brief after approval, until the marketer starts a new campaign', async () => {
+    const draft = { sms: 'a', subject: 'b', body: 'c' }
+    const finished = JSON.stringify({ draft, check: { ready: true, problems: [], preview: draft }, campaign })
+    draftsMock.mockImplementation(() => Promise.resolve(new Response(`event: finished\ndata: ${finished}\n\n`)))
+    fetchMock.mockImplementation((url: string) =>
+      url === '/api/audience' ? answer(200, rule) : Promise.resolve(new Response(null, { status: 204 })),
+    )
+    const brief = () => page.find('textarea').element
+    const click = async (name: string) => {
+      await page.findAll('button').find((button) => button.text().startsWith(name))!.trigger('click')
+      await flushPromises()
+    }
+    await send('first')
+    expect(brief().readOnly).toBe(false)
+    await click('Approve')
+    expect(brief().readOnly).toBe(true)
+    expect(button().disabled).toBe(true)
+    await page.find('form').trigger('submit')
+    expect(draftsMock).toHaveBeenCalledTimes(1)
+    await click('Change')
+    expect(brief().readOnly).toBe(false)
+    expect(button().disabled).toBe(false)
+    await click('Approve')
+    await click('Start sending')
+    expect(brief().readOnly).toBe(true)
+    await click('New campaign')
+    expect(brief().readOnly).toBe(false)
+    expect(brief().value).toBe('')
+    expect(page.find('.drafts').exists()).toBe(false)
+    expect(result()).toBe('')
   })
 
   test('show the new model when it has changed, and keep the audience', async () => {

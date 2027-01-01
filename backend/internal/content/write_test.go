@@ -145,6 +145,7 @@ func TestWriteAsksForOneCorrection(t *testing.T) {
 		{"not JSON", reply{answer: "Here you go"}, reply{answer: ready}, []string{"not a valid draft"}, readyDraft, true, nil},
 		{"text missing", reply{answer: `{"sms":"a","subject":"b"}`}, reply{answer: ready}, []string{"body is missing"}, readyDraft, true, nil},
 		{"text is null", reply{answer: `{"sms":"a","subject":null,"body":"c"}`}, reply{answer: ready}, []string{"subject is missing"}, readyDraft, true, nil},
+		{"text that PostgreSQL can't save", reply{answer: `{"sms":"a\u0000","subject":"b","body":"c"}`}, reply{answer: ready}, []string{"U+0000"}, readyDraft, true, nil},
 		{"something added", reply{answer: `{"sms":"a","subject":"b","body":"c","approved":true}`}, reply{answer: ready}, []string{"approved"}, readyDraft, true, nil},
 
 		{"never ready", reply{answer: long}, reply{answer: long}, []string{"172"}, longDraft, false, nil},
@@ -271,66 +272,6 @@ func TestWriteStopsWhenTheMarketerLeaves(t *testing.T) {
 		_, _, err := content.Write(ctx, testdb.Fake{}, &fakeModel{replies: []reply{{never: true}}}, brief, []byte(everyone), start, &watcher{})
 		if !errors.Is(err, context.Canceled) || time.Since(start) != 5*time.Second {
 			t.Errorf("error = %v after %v, want canceled after 5s", err, time.Since(start))
-		}
-	})
-}
-
-func TestRecheck(t *testing.T) {
-	t.Parallel()
-
-	broken := errors.New("no database")
-	tests := []struct {
-		name     string
-		database testdb.Fake
-		audience string
-		draft    content.Draft
-		want     []content.ProblemKind
-		wantErr  error
-	}{
-		{"ready", testdb.Fake{}, everyone, readyDraft, nil, nil},
-		{"not ready", testdb.Fake{}, everyone, longDraft, []content.ProblemKind{content.TooLong, content.UnknownVariable}, nil},
-		{"invalid audience", testdb.Fake{}, `{"answer":"no_audience"}`, readyDraft, nil, content.ErrInvalidAudience},
-		{"nobody can be reached", testdb.Fake{Empty: true}, everyone, readyDraft, nil, content.ErrNobodyReachable},
-		{"database down", testdb.Fake{Err: broken}, everyone, readyDraft, nil, broken},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := content.Recheck(t.Context(), tt.database, brief, []byte(tt.audience), tt.draft, time.Now())
-			if !errors.Is(err, tt.wantErr) {
-				t.Errorf("error = %v, want %v", err, tt.wantErr)
-			}
-			var kinds []content.ProblemKind
-			for _, p := range got.Problems {
-				kinds = append(kinds, p.Kind)
-			}
-			if !reflect.DeepEqual(kinds, tt.want) {
-				t.Errorf("problems = %+v, want %q", got.Problems, tt.want)
-			}
-			if hasPreview := got.Preview.SMS == tt.draft.For(segment.Group{FirstName: "Ada", City: "Istanbul"}).SMS; hasPreview != (err == nil) {
-				t.Errorf("preview = %+v with error %v", got.Preview, err)
-			}
-		})
-	}
-
-	t.Run("audience ignores a city in the brief", func(t *testing.T) {
-		t.Parallel()
-		_, err := content.Recheck(t.Context(), testdb.Fake{}, "Remind people in Istanbul", []byte(everyone), readyDraft, time.Now())
-		if !errors.Is(err, content.ErrInvalidAudience) {
-			t.Errorf("error = %v, want %v", err, content.ErrInvalidAudience)
-		}
-	})
-}
-
-// The page waits for 12 seconds, so it gets this error and doesn't have to guess.
-func TestRecheckTimeout(t *testing.T) {
-	t.Parallel()
-
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		_, err := content.Recheck(t.Context(), testdb.Fake{Hangs: true}, brief, []byte(everyone), readyDraft, time.Now())
-		if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took != 10*time.Second {
-			t.Errorf("error = %v after %v, want a timeout after 10 seconds", err, took)
 		}
 	})
 }

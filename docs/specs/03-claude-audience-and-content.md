@@ -149,7 +149,7 @@ Built in four steps, with a review after each.
 - [x] AC-28: The marketer can edit all three texts. The backend checks every change as in AC-18 to AC-20. The
   page shows a draft as ready only if the latest check was for exactly this text. While a check is running,
   or if it fails, the draft isn't shown as ready.
-  (verified: `TestRecheck`, `TestRecheckTimeout`, `TestCheckEditedDraft`, `TestDraftsForAnAudience`,
+  (verified: `TestEdit`, `TestTimeout`, `TestSaveDraftRefused`, `TestApproval`,
   `CampaignDrafts.test.ts`, and in the browser with the mock)
 - [x] AC-29: The page shows each text as a real recipient would get it, with the variables filled in. It
   uses the recipient with the longest result, because that is where limits matter.

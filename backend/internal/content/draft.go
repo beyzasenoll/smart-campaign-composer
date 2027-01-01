@@ -69,6 +69,9 @@ func ParseDraft(data []byte) (Draft, error) {
 			problems = append(problems, fmt.Errorf("%s is missing", part))
 			return ""
 		}
+		if strings.ContainsRune(*text, 0) {
+			problems = append(problems, fmt.Errorf("%s contains the character U+0000", part)) // PostgreSQL can't save it
+		}
 		return *text
 	}
 	d := Draft{value(SMS, input.SMS), value(Subject, input.Subject), value(Body, input.Body)}

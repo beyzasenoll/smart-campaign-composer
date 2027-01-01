@@ -12,6 +12,8 @@ const props = defineProps<{
   limit?: number
   rows: number
   channel: string
+  /** After the approval, the text must stay as it is. */
+  locked: boolean
 }>()
 defineEmits<{ edit: [text: string] }>()
 
@@ -30,6 +32,7 @@ const format = (count: number) => count.toLocaleString('en-US')
         :id="id"
         :value="text"
         :rows="rows"
+        :readonly="locked"
         @input="$emit('edit', ($event.target as HTMLTextAreaElement).value)"
       ></textarea>
       <div class="preview">

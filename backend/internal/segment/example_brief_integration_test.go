@@ -61,12 +61,12 @@ func TestCountExampleBriefOnFakeData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	groups, err := segment.Recipients(t.Context(), conn, r, now)
+	people, err := segment.Recipients(t.Context(), conn, r, now)
 	if err != nil {
 		t.Fatalf("Recipients: %v", err)
 	}
 	bySMS, byEmail := 0, 0
-	for _, g := range groups {
+	for _, g := range segment.Groups(people) {
 		bySMS += g.BySMS
 		byEmail += g.ByEmail
 	}

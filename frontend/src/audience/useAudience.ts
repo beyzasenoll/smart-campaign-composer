@@ -54,5 +54,6 @@ export function useAudience(brief: Ref<string>, keep: () => boolean) {
     outdated,
     waiting: readonly(waiting),
     send,
+    reset,
   }
 }

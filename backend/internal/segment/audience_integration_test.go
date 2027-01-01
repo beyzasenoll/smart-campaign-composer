@@ -363,13 +363,22 @@ func TestRecipients(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Recipients: %v", err)
 	}
-	// Neither Can can be here: one can't be reached, and the other lives in Ankara.
-	want := []segment.Group{
-		{FirstName: "Ada", City: "Istanbul", BySMS: 2, ByEmail: 1},
-		{FirstName: "Ada", City: "Izmir", ByEmail: 1},
+	// Neither Can can be here: one can't be reached, and the other lives in Ankara. Nobody has an address for a
+	// channel that they didn't agree to.
+	want := []segment.Recipient{
+		{UserID: 1, FirstName: "Ada", City: "Istanbul", Phone: "+900000000001", Email: "a@example.com"},
+		{UserID: 2, FirstName: "Ada", City: "Istanbul", Phone: "+900000000002"},
+		{UserID: 4, FirstName: "Ada", City: "Izmir", Email: "d@example.com"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("recipients = %+v, want %+v", got, want)
+	}
+	groups := []segment.Group{
+		{FirstName: "Ada", City: "Istanbul", BySMS: 2, ByEmail: 1},
+		{FirstName: "Ada", City: "Izmir", ByEmail: 1},
+	}
+	if got := segment.Groups(got); !slices.Equal(got, groups) {
+		t.Errorf("groups = %+v, want %+v", got, groups)
 	}
 
 	if got, err := segment.Recipients(t.Context(), conn, segment.Rule{}, now); err == nil || got != nil {

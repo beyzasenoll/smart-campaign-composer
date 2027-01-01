@@ -20,6 +20,20 @@ export interface Check {
   preview: Partial<Draft>
 }
 
+/** The saved campaign. An approval is only for this version and these numbers. */
+export interface Campaign {
+  id: number
+  version: number
+  bySms: number
+  byEmail: number
+}
+
+export interface FinishedDrafts {
+  draft: Draft
+  check: Check
+  campaign: Campaign
+}
+
 const apiErrors = [
   'model_changed',
   'brief_refused',
@@ -31,6 +45,13 @@ const apiErrors = [
   'draft_too_long',
   'brief_empty',
   'invalid_request',
+  'unknown_campaign',
+  'old_version',
+  'brief_changed',
+  'not_ready',
+  'recipients_changed',
+  'not_approved',
+  'already_started',
 ] as const
 
 export type DraftError = (typeof apiErrors)[number] | 'disconnected'
@@ -54,7 +75,7 @@ export async function streamDrafts(
   request: DraftsRequest,
   signal: AbortSignal,
   watcher: Watcher,
-): Promise<{ draft: Draft; check: Check } | { error: DraftError }> {
+): Promise<FinishedDrafts | { error: DraftError }> {
   try {
     const response = await fetch('/api/drafts', {
       method: 'POST',

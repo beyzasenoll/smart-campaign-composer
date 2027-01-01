@@ -626,3 +626,91 @@ numbers, links, codes and placeholders. In the first run, the brief only mention
 and the email said "refresh your wardrobe". That is wrong if the shop doesn't sell clothes. The draft was still
 graded "right". The marketer has to read every text, and should name the products in the brief.
 The check for hidden instructions looks for typical words in the same way, so it can also miss some wordings.
+
+## D-21: A campaign is saved when its drafts are finished
+
+**Date:** 2027-01-01
+
+**Context:** D-19 left open what is saved and when. Approval must cover exactly what the marketer saw, and the
+browser can't be trusted to say what that was.
+
+**Decision**
+- The campaign is saved with its brief, audience and texts as soon as the drafts are finished. Every checked edit
+  gets a new version number. Only the latest version is kept.
+- An approval names the version and the brief on the screen. If either doesn't match, the backend refuses.
+- The list of recipients is made again at approval, for the time at which the campaign was saved. If it isn't
+  exactly the list that the marketer saw the numbers of, the backend refuses (A-22).
+- Approval creates the messages in the same transaction (D-2), each with its final text and address. Workers
+  take them only after a second request has started the sending (A-21).
+- The API accepts only `localhost` and `127.0.0.1` as its address. Another website could otherwise point its own
+  domain to this computer, and the check for other websites wouldn't notice.
+
+**Alternatives**
+- **Saving only at approval:** one step less, but only the page could notice an outdated draft.
+- **Keeping every version:** a history that nothing in the requirements uses.
+- **Filling in the variables while sending:** fewer stored texts, but a changed name could make an approved
+  text different or too long.
+
+**Cost:** Messages hold copies of names and addresses. Real customer data would need a rule for deleting them.
+
+## D-22: How workers send, repeat and keep to the limit
+
+**Date:** 2027-01-01
+
+**Decision**
+- Every request to the provider gets a row in an `attempts` table, written before it is sent. After a crash, a row
+  without a result shows that the outcome is unknown.
+- A message gets at most 8 requests, whatever the reason for repeating it. The waits are 1, 2, 4, 8, 16, 32 and 60
+  seconds, each changed a little at random so that messages don't all return together. That is about 2 minutes.
+- HTTP 429 also uses up one of the 8. It pauses the whole channel, so only the few requests already on their way
+  are affected, and all other messages wait without losing an attempt.
+- A request is cancelled after 5 seconds. A claim on a message expires after 30.
+- Repeats that are due go before messages that were never sent. Otherwise they would wait until a big campaign has
+  sent everything else, which took up to 30 seconds longer in a test with 6,000 messages.
+- We send 95 requests per second and channel, not 100 as in D-3. Delays in the network can push requests closer
+  together, and this leaves room for about 50 ms. The time comes from the database, because computers' clocks differ.
+
+**Alternatives**
+- **429 doesn't count as an attempt:** a message could then be repeated forever.
+- **More attempts:** would survive a longer outage, but campaigns would take longer to finish.
+- **Exactly 100 per second:** 5% faster, but the smallest delay would break the limit.
+
+**Cost**
+- If the provider is down for longer than about 2 minutes, messages fail, and nobody can send them again from the page.
+- Every request costs a few small writes to the database.
+
+## D-23: The mock provider remembers idempotency keys in PostgreSQL
+
+**Date:** 2027-01-01
+
+**Decision:** The provider saves the key of every message it accepts before it answers, in a table of its own that
+no other program uses. It saves a hash of the content, but no text or address. The same key with the same content
+gets the same answer and is counted as a repeat. With other content, it is an error.
+
+**Alternatives**
+- **In memory:** simpler, but restarting the provider would forget the keys, and a repeat would become a duplicate.
+- **A database of its own:** closer to a real provider, but one more container.
+
+**Cost:** The provider can't accept anything while our database is down. A real one wouldn't have that problem.
+Real providers also forget keys after some time, often a day.
+
+## D-24: Metrics come from the database
+
+**Date:** 2027-01-01
+
+**Decision:** The dashboard and `/metrics` both calculate their numbers from the messages and attempts. `/metrics` is
+part of the API and uses the text format of Prometheus, which we write ourselves. We don't run Prometheus.
+
+The page gets all campaigns with all numbers in one Server-Sent Events stream, every second. Each event is complete,
+so a page that was reloaded or lost its connection needs nothing else.
+
+**Alternatives**
+- **Counters inside each worker:** the usual way, but a restart sets them to zero, and something would have to add
+  up the workers.
+- **The official Go library for Prometheus:** right for many metrics, but a new dependency for a handful of lines.
+- **Prometheus and Grafana in Docker Compose:** two more containers that nobody needs to see a campaign's progress.
+- **A list of campaigns and a stream for each one:** less data in each event, but browsers open only 6 connections to
+  one address, and the page would have to put both together.
+
+**Cost:** Each request to `/metrics`, and each second of an open page, counts rows. That took 15 ms with
+6,000 messages. With millions of messages, we would need counters.

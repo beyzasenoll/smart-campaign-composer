@@ -49,6 +49,17 @@ button {
   cursor: pointer;
 }
 
+button.secondary {
+  border: 1px solid var(--border);
+  background: #ffffff;
+  color: var(--text);
+}
+
+textarea:read-only {
+  background: #f4f5f7;
+  color: var(--neutral);
+}
+
 button:disabled {
   opacity: 0.5;
   cursor: default;

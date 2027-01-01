@@ -7,6 +7,7 @@ const selection = { answer: 'rule', rule: { conditions: [{ field: 'city', operat
 const draft = { sms: 'Hi {{first_name}}', subject: 'News <b>today</b>', body: 'Hi {{first_name}},\n\nbye' }
 const preview = { sms: 'Hi Muhammed Abdurrahman', subject: 'News <b>today</b>', body: 'Hi Muhammed Abdurrahman,\n\nbye' }
 const ready = { ready: true, problems: [], preview }
+const campaign = { id: 7, version: 1, bySms: 1200, byEmail: 1 }
 
 const fetchMock = vi.fn()
 let page: VueWrapper
@@ -50,7 +51,7 @@ test('shows the texts while they arrive, as unchecked and not editable', async (
 
 test('reads events that arrive in any pieces', async () => {
   await open()
-  const bytes = new TextEncoder().encode(event('text', { part: 'sms', text: 'Ayşe 🙂' }) + event('finished', { draft: { ...draft, sms: 'Ayşe 🙂' }, check: ready }))
+  const bytes = new TextEncoder().encode(event('text', { part: 'sms', text: 'Ayşe 🙂' }) + event('finished', { draft: { ...draft, sms: 'Ayşe 🙂' }, check: ready, campaign }))
   for (const byte of bytes) stream.enqueue(Uint8Array.of(byte))
   stream.close()
   await settle()
@@ -67,7 +68,7 @@ test('shows the finished draft as plain text, and says that it is not approved',
   expect(status()).toContain('Ready')
   expect(status()).toMatch(/not approved/i)
   expect(page.find('.problems').exists()).toBe(false)
-  expect(page.find('button').exists()).toBe(false)
+  expect(buttons()).toEqual(['Approve 1,200 SMS and 1 email'])
 })
 
 test('says that a draft is being corrected, and removes the old texts', async () => {
@@ -238,16 +239,22 @@ describe('shows each text as the recipient with the longest result gets it', () 
 
 describe('editing', () => {
   const notReady = { ready: false, preview: { ...preview, sms: '' }, problems: [{ part: 'sms', kind: 'empty' }] }
-  const checks = () => fetchMock.mock.calls.filter(([url]) => url === '/api/drafts/check')
+  const draftUrl = '/api/campaigns/7/draft'
+  const checks = () => fetchMock.mock.calls.filter(([url]) => url === draftUrl)
 
   /** What the API answers to the checks, in this order. */
   async function openFinished(...answers: (() => Promise<Response>)[]) {
     vi.useFakeTimers()
     fetchMock.mockImplementation((url: string, options: RequestInit) =>
-      url === '/api/drafts/check' ? cancelable(answers.shift()!(), options.signal!) : streamingAnswer(url, options),
+      url === draftUrl ? cancelable(answers.shift()!(), options.signal!) : streamingAnswer(url, options),
     )
     await open()
     await finish({ draft, check: ready })
+  }
+
+  /** The answer when an edit was saved. */
+  function saved(check: object, version = 2) {
+    return answer(200, { check, campaign: { ...campaign, version } })
   }
 
   async function edit(name: string, text: string) {
@@ -255,7 +262,7 @@ describe('editing', () => {
   }
 
   test('checks the new text, and shows it as ready only after that', async () => {
-    await openFinished(() => answer(200, { ...ready, preview: { ...preview, sms: 'new' } }))
+    await openFinished(() => saved({ ...ready, preview: { ...preview, sms: 'new' } }))
     await edit('SMS', 'new')
     expect(status()).toContain('Checking')
     expect(page.text()).not.toMatch(/ready/i)
@@ -263,7 +270,8 @@ describe('editing', () => {
     expect(checks()).toHaveLength(0)
     await vi.advanceTimersByTimeAsync(400)
     await settle()
-    expect(JSON.parse(checks()[0]![1].body)).toEqual({ brief, audience: selection, draft: { ...draft, sms: 'new' } })
+    expect(checks()[0]![1].method).toBe('PUT')
+    expect(JSON.parse(checks()[0]![1].body)).toEqual({ version: 2, draft: { ...draft, sms: 'new' } })
     expect(status()).toContain('Ready')
     expect(page.find('.preview').text()).toContain('new')
     expect(texts().SMS).toBe('new')
@@ -274,7 +282,7 @@ describe('editing', () => {
     ['Email subject', 'subject'],
     ['Email body', 'body'],
   ])('is possible for the %s, and names new problems', async (name, part) => {
-    await openFinished(() => answer(200, notReady))
+    await openFinished(() => saved(notReady))
     await edit(name, 'changed')
     await vi.advanceTimersByTimeAsync(400)
     await settle()
@@ -285,7 +293,7 @@ describe('editing', () => {
   })
 
   test('sends one check for fast typing', async () => {
-    await openFinished(() => answer(200, ready))
+    await openFinished(() => saved(ready))
     for (const text of ['n', 'ne', 'new']) {
       await edit('SMS', text)
       await vi.advanceTimersByTimeAsync(399)
@@ -304,14 +312,14 @@ describe('editing', () => {
     await vi.advanceTimersByTimeAsync(400)
     await edit('SMS', 'new')
     expect(checks()[0]![1].signal.aborted).toBe(true)
-    replies[0]!(await answer(200, ready))
+    replies[0]!(await saved(ready))
     await settle()
     expect(status()).toContain('Checking')
     await vi.advanceTimersByTimeAsync(400)
-    replies[0]!(await answer(200, ready))
+    replies[0]!(await saved(ready))
     await settle()
     expect(status()).toContain('Checking')
-    replies[1]!(await answer(200, notReady))
+    replies[1]!(await saved(notReady))
     await settle()
     expect(status()).toContain('Not ready')
   })
@@ -321,9 +329,10 @@ describe('editing', () => {
     ['the database is down', () => answer(503, { error: 'database_unavailable' }), 0, "customer data isn't available"],
     ['another page answers', () => Promise.resolve(new Response('<html></html>')), 0, 'connection'],
     ['the answer is no check', () => answer(200, {}), 0, 'connection'],
+    ['a newer version is saved', () => answer(409, { error: 'old_version' }), 0, 'newer version'],
     ['there is no answer', () => new Promise<Response>(() => {}), 12_000, 'connection'],
   ])('does not show a text as ready when %s, and can check it again', async (_name, reply, after, message) => {
-    await openFinished(reply, () => answer(200, ready))
+    await openFinished(reply, () => saved(ready, 3))
     await edit('SMS', 'new')
     await vi.advanceTimersByTimeAsync(400 + after)
     await settle()
@@ -334,7 +343,8 @@ describe('editing', () => {
     await page.find('button').trigger('click')
     await settle()
     expect(status()).toContain('Ready')
-    expect(JSON.parse(checks()[1]![1].body).draft.sms).toBe('new')
+    // A new number, because the API may have saved the version that got no answer.
+    expect(JSON.parse(checks()[1]![1].body)).toEqual({ version: 3, draft: { ...draft, sms: 'new' } })
     expect(vi.getTimerCount()).toBe(0)
   })
 
@@ -355,7 +365,7 @@ describe('editing', () => {
     }
 
     test('and keeps them if the answer is no', async () => {
-      await openFinished(() => answer(200, notReady))
+      await openFinished(() => saved(notReady))
       await editTo('mine')
       confirm.mockReturnValue(false)
       await writeAgain()
@@ -368,7 +378,7 @@ describe('editing', () => {
     })
 
     test('and writes new ones if the answer is yes', async () => {
-      await openFinished(() => answer(200, notReady))
+      await openFinished(() => saved(notReady))
       await editTo('mine')
       confirm.mockReturnValue(true)
       await writeAgain()
@@ -383,7 +393,7 @@ describe('editing', () => {
     })
 
     test('but not if nothing has been edited, or every edit was undone', async () => {
-      await openFinished(() => answer(200, notReady), () => answer(200, notReady))
+      await openFinished(() => saved(notReady), () => saved(notReady))
       await editTo('mine')
       await editTo(draft.sms)
       await writeAgain()
@@ -399,6 +409,189 @@ describe('editing', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(checks()).toHaveLength(0)
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('approving', () => {
+  const approve = 'Approve 1,200 SMS and 1 email'
+  const noContent = () => Promise.resolve(new Response(null, { status: 204 }))
+  let replies: (() => Promise<Response>)[]
+  /** The requests after the drafts, as method, address and content. */
+  const requests = () =>
+    fetchMock.mock.calls
+      .filter(([url]) => url !== '/api/drafts')
+      .map(([url, options]) => [options.method, url, options.body && JSON.parse(options.body)])
+
+  async function openFinished(check: object = ready) {
+    replies = []
+    fetchMock.mockImplementation((url: string, options: RequestInit) =>
+      url === '/api/drafts' ? streamingAnswer(url, options) : cancelable((replies.shift() ?? noContent)(), options.signal!),
+    )
+    await open()
+    await finish({ draft, check })
+  }
+
+  async function click(name: string, ...answers: (() => Promise<Response>)[]) {
+    replies = answers
+    await page.findAll('button').find((button) => button.text() === name)!.trigger('click')
+    await settle()
+  }
+
+  const locked = () => page.findAll('textarea').map((field) => field.element.readOnly)
+  const exposed = () => (page.vm as unknown as { locked: boolean }).locked
+
+  test('sends the version and the brief on the screen, and locks the texts', async () => {
+    await openFinished()
+    expect(locked()).toEqual([false, false, false])
+    expect(exposed()).toBe(false)
+    await click(approve)
+    expect(requests()).toEqual([['POST', '/api/campaigns/7/approval', { version: 1, brief }]])
+    expect(status()).toContain('Approved')
+    expect(status()).toMatch(/nothing has been sent/i)
+    expect(locked()).toEqual([true, true, true])
+    expect(exposed()).toBe(true)
+    expect(buttons()).toEqual(['Start sending', 'Change'])
+  })
+
+  test('is impossible while a draft is not ready, outdated or being checked', async () => {
+    vi.useFakeTimers()
+    await openFinished({ ready: false, preview, problems: [{ part: 'sms', kind: 'empty' }] })
+    expect(buttons()).not.toContain(approve)
+    page.unmount()
+    await openFinished()
+    await page.setProps({ outdated: true })
+    expect(buttons()).toEqual([])
+    await page.setProps({ outdated: false })
+    expect(buttons()).toEqual([approve])
+    await page.find('textarea').setValue('new')
+    expect(buttons()).toEqual([])
+  })
+
+  test('uses the version and the numbers of the last edit', async () => {
+    vi.useFakeTimers()
+    await openFinished()
+    replies = [() => answer(200, { check: ready, campaign: { id: 7, version: 2, bySms: 0, byEmail: 3 } })]
+    await page.find('textarea').setValue('new')
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    await click('Approve 3 emails')
+    expect(requests().at(-1)).toEqual(['POST', '/api/campaigns/7/approval', { version: 2, brief }])
+  })
+
+  test('sends nothing twice', async () => {
+    await openFinished()
+    await click(approve, () => new Promise<Response>(() => {}))
+    expect(page.findAll('button').every((button) => button.element.disabled)).toBe(true)
+    expect(locked()).toEqual([true, true, true])
+    expect(status()).not.toContain('Approved')
+  })
+
+  test.each([
+    ['the draft is not ready', () => answer(409, { error: 'not_ready' }), 'not ready'],
+    ['the brief is another one', () => answer(409, { error: 'brief_changed' }), 'another brief'],
+    ['nobody can be reached', () => answer(409, { error: 'nobody_reachable' }), 'reached'],
+    ['the campaign is gone', () => answer(404, { error: 'unknown_campaign' }), 'no longer exists'],
+    ['the database is down', () => answer(503, { error: 'database_unavailable' }), "customer data isn't available"],
+    ['there is no connection', () => Promise.reject(new TypeError('Failed to fetch')), 'connection'],
+    ['another page answers', () => Promise.resolve(new Response('<html></html>')), 'connection'],
+  ])('says why it failed when %s, and can be tried again', async (_name, reply, message) => {
+    await openFinished()
+    await click(approve, reply)
+    expect(page.find('[role=alert]').text()).toContain(message)
+    expect(status()).not.toContain('Approved')
+    expect(locked()).toEqual([false, false, false])
+    await click(approve)
+    expect(status()).toContain('Approved')
+    expect(page.find('[role=alert]').exists()).toBe(false)
+  })
+
+  test('gives up after 12 seconds', async () => {
+    vi.useFakeTimers()
+    await openFinished()
+    await click(approve, () => new Promise<Response>(() => {}))
+    await vi.advanceTimersByTimeAsync(12_000)
+    await settle()
+    expect(page.find('[role=alert]').text()).toContain('connection')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  test('shows new numbers and a new check when the recipients have changed', async () => {
+    await openFinished()
+    const changed = { id: 7, version: 2, bySms: 1, byEmail: 0 }
+    const check = { ...ready, preview: { sms: 'Hi Can' } }
+    await click(approve, () => answer(409, { error: 'recipients_changed', check, campaign: changed }))
+    expect(page.find('[role=alert]').text()).toContain('recipients have changed')
+    expect(page.find('.preview').text()).toContain('Hi Can')
+    expect(locked()).toEqual([false, false, false])
+    await click('Approve 1 SMS')
+    expect(requests().at(-1)).toEqual(['POST', '/api/campaigns/7/approval', { version: 2, brief }])
+    expect(page.find('[role=alert]').exists()).toBe(false)
+  })
+
+  test('checks the texts again when another version is saved', async () => {
+    await openFinished()
+    await click(
+      approve,
+      () => answer(409, { error: 'old_version' }),
+      () => answer(200, { check: ready, campaign: { ...campaign, version: 2 } }),
+    )
+    expect(requests().at(-1)).toEqual(['PUT', '/api/campaigns/7/draft', { version: 2, draft }])
+    expect(buttons()).toEqual([approve])
+    expect(page.find('[role=alert]').text()).toContain('Another version')
+  })
+
+  describe('and then', () => {
+    test('changing unlocks the texts only after the approval is canceled', async () => {
+      await openFinished()
+      await click(approve)
+      await click('Change', () => answer(503, { error: 'database_unavailable' }))
+      expect(locked()).toEqual([true, true, true])
+      expect(page.find('[role=alert]').text()).toContain("isn't available")
+      await click('Change')
+      expect(requests().at(-1)).toEqual(['DELETE', '/api/campaigns/7/approval', undefined])
+      expect(locked()).toEqual([false, false, false])
+      expect(status()).toMatch(/not approved/i)
+      expect(buttons()).toEqual([approve])
+    })
+
+    test('starting is final', async () => {
+      await openFinished()
+      await click(approve)
+      await click('Start sending')
+      expect(requests().at(-1)).toEqual(['POST', '/api/campaigns/7/start', { version: 1 }])
+      expect(status()).toContain('started')
+      expect(locked()).toEqual([true, true, true])
+      expect(buttons()).toEqual(['New campaign'])
+      await click('New campaign')
+      expect(page.emitted('done')).toHaveLength(1)
+    })
+
+    test('starting can be tried again without a connection', async () => {
+      await openFinished()
+      await click(approve)
+      await click('Start sending', () => Promise.reject(new TypeError('Failed to fetch')))
+      expect(page.find('[role=alert]').text()).toContain('connection')
+      expect(buttons()).toEqual(['Start sending', 'Change'])
+      await click('Start sending')
+      expect(buttons()).toEqual(['New campaign'])
+    })
+
+    test('starting is refused when the approval was canceled somewhere else', async () => {
+      await openFinished()
+      await click(approve)
+      await click('Start sending', () => answer(409, { error: 'not_approved' }))
+      expect(page.find('[role=alert]').text()).toContain('approval was canceled')
+      expect(buttons()).toEqual([approve])
+      expect(locked()).toEqual([false, false, false])
+    })
+
+    test('changing is too late when it was started somewhere else', async () => {
+      await openFinished()
+      await click(approve)
+      await click('Change', () => answer(409, { error: 'already_started' }))
+      expect(status()).toContain('started')
+      expect(locked()).toEqual([true, true, true])
+    })
   })
 })
 
@@ -439,8 +632,8 @@ async function send(name: string, data: unknown) {
 }
 
 // The page doesn't wait for the end of the connection after this.
-async function finish(data: unknown) {
-  await send('finished', data)
+async function finish(data: object) {
+  await send('finished', { campaign, ...data })
 }
 
 /** An answer that the test continues. Like a real one, it breaks off when the page cancels the request. */
@@ -465,6 +658,10 @@ function events(text: string) {
 
 function answer(status: number, body: unknown) {
   return Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }))
+}
+
+function buttons() {
+  return page.findAll('button').map((button) => button.text())
 }
 
 function status() {

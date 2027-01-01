@@ -23,9 +23,21 @@ respected. Applied literally, one withdrawal would stop the whole campaign.
 Some recipients would already have the old version.
 - **Agreed:** no. Content and audience are locked when sending starts.
 
-### A-4: Who can approve? (Open)
+### A-4: Who can approve? (Confirmed)
 Approval must come from a person, but the requirements don't mention login or roles.
-- **Proposal:** one marketer role without login, listed as a known limitation in the README.
+- **Agreed:** anyone who can open the page, without login. It is only reachable from this computer. The README
+  lists this as a known limitation.
+
+### A-21: Does approval start the sending? (Confirmed)
+A change after approval has to cancel it. If sending started at once, there would be no time for a change.
+- **Agreed:** two clicks. "Approve" saves the messages, and "Start sending" releases them. Until then, a change
+  cancels the approval and deletes the messages.
+
+### A-22: What if the audience changes between viewing and approving? (Confirmed)
+"The last 30 days" moves on while the marketer edits, and someone may change their consent.
+- **Agreed:** the periods end when the campaign was saved, not at approval. If the list is different anyway, the
+  approval is refused, and the page shows the new numbers.
+- Someone who buys after the campaign was saved still gets the message. This can't happen with our fake data.
 
 ## Audience
 
@@ -121,3 +133,14 @@ If the connection drops after the provider accepts a message, we can't tell whet
 Preventing duplicates then depends on the provider recognizing repeated requests.
 - **Agreed:** the mock provider supports idempotency keys, and we retry with the same key. The
   README states that a provider without them couldn't give this guarantee.
+- The mock provider remembers the keys in PostgreSQL, so this also holds after it restarts.
+
+### A-23: What do "sent", "failed" and "unknown" mean? (Confirmed)
+- **Agreed:** "sent" means that the provider accepted the message. We don't learn whether it arrived.
+- "Failed" means that the provider certainly didn't accept it. If even one request might have been accepted and no
+  later one was, the message ends as "unknown", because the person may have received it.
+- A 5xx answer counts as not accepted. The mock provider guarantees this. With a real one, we would have to ask.
+
+### A-24: Which metrics are required? (Confirmed)
+The requirements ask for a metrics endpoint, but name neither its path nor the metrics.
+- **Agreed:** `/metrics` has the numbers of all campaigns together, and the page shows live numbers for each one.
