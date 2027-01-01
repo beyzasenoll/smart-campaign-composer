@@ -14,6 +14,7 @@ import (
 
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/llm"
 )
 
 func main() {
@@ -41,7 +42,7 @@ func run(getenv func(string) string) error {
 		return err
 	}
 	slog.Info("API started", "addr", ln.Addr().String())
-	return http.Serve(ln, api.NewHandler(db, slog.Default()))
+	return http.Serve(ln, api.NewHandler(db, llm.Mock{}, slog.Default()))
 }
 
 // listen opens the address in API_ADDR. An empty address is an error, because Go would otherwise

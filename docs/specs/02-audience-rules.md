@@ -104,10 +104,13 @@ Listed in the order we plan to build them.
   (verified: `TestMockTellsEveryoneFromNoAudience`)
 
 **The API**
-- [ ] AC-14: An empty brief, or one over 2,000 characters, is refused with a reason, and the model isn't
-  asked. Characters such as "ş" count as one.
-- [ ] AC-15: When the database can't be used, the marketer gets an error and no audience. The log says
-  why, without connection details. No log entry contains the brief.
+- [x] AC-14: An empty brief, or one over 2,000 characters, is refused with a reason, and the model isn't
+  asked. Characters such as "ş" count as one. (verified: `TestAudienceRefusesRequest`,
+  `TestAudienceWhileDatabaseIsDown`)
+- [x] AC-15: When the database can't be used, the marketer gets an error and no audience. The log says
+  why, without connection details. No log entry contains the brief. (verified:
+  `TestAudienceWhileDatabaseIsDown`, `TestAudienceWhenDatabaseFails`, `TestAudienceWithoutUsableAnswer`,
+  `TestProposeWithoutUsableAnswer`)
 
 **The page**
 - [ ] AC-16: After sending a brief, the marketer sees the audience in plain words, including what
