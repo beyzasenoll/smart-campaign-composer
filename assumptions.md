@@ -50,10 +50,9 @@ For example "women over 40": we store neither gender nor age. Leaving that part 
 more people than the marketer asked for.
 - **Agreed:** show no audience, name the part, and list what is possible. This also holds when the rest
   of the brief is fine, and for the mock model.
-- Our code notices only one thing that a model leaves out without saying so: a city from our data. If the
-  brief names one and the audience ignores it, the answer is invalid (D-16). The mock leaves nothing out,
-  because it accounts for every word. For Claude, the rest depends on the prompt, so the evals must
-  include such briefs.
+- Our code notices only one thing that a model leaves out without saying so: a city from our data, see
+  A-16. The mock leaves nothing out, because it accounts for every word. For Claude, the rest depends on
+  the prompt, so the evals must include such briefs.
 
 ### A-13: What if a brief names no audience? (Confirmed)
 "Offer 30% off" doesn't say to whom.
@@ -73,16 +72,38 @@ Nobody would match, and the marketer couldn't tell a typing mistake from an empt
 - **Agreed:** say that the city isn't in our data. Different spellings such as "İstanbul" are fine.
   A valid rule that matches nobody shows 0 with a note.
 
+### A-16: What if a city in the brief isn't about the audience? (Confirmed)
+"Tell everyone about our new shop in Istanbul" is for everyone. Until milestone 03 it gives an error,
+because the audience ignores the city.
+- **Agreed:** Claude lists such cities separately, and the page says that they weren't used to choose
+  people. A city that is neither used nor listed still makes the answer invalid.
+
 ## Content
 
-### A-7: How are 160 SMS characters counted? (Open)
+### A-7: How are 160 SMS characters counted? (Confirmed)
 A single SMS holds 160 characters in the basic GSM alphabet, but only 70 if it contains
 characters outside it, such as "ş" or "ğ". The requirement only says 160 characters.
-- **Proposal:** enforce 160 characters as written, and warn when the text would be split into
-  several SMS parts.
+- **Agreed:** enforce 160 characters as written, and warn when a phone network would split the text into
+  several SMS. "ş" counts as one character.
+- A name can cause the split too. About one in six first names in our fake data has such a letter.
 
-### A-8: What if personalization exceeds the limit for only some recipients? (Open)
-- **Proposal:** block approval and show how many recipients are affected. Never cut text silently.
+### A-8: What if personalization exceeds the limit for only some recipients? (Confirmed)
+- **Agreed:** the draft isn't ready, and the page shows how many recipients are affected. It can't be
+  approved like this. Never cut text silently.
+
+### A-17: Which variables can a text contain? (Confirmed)
+The requirements give `{{first_name}}` only as an example.
+- **Agreed:** `{{first_name}}` and `{{city}}`, because every customer has both. Anything else in braces
+  is an error, so that no customer receives a text with a broken variable.
+
+### A-18: In which language are the drafts? (Confirmed)
+- **Agreed:** in the language of the brief. The mock writes Turkish for the Turkish briefs it understands,
+  and English otherwise. Writing in each customer's own language stays optional.
+
+### A-19: How long can an email be? (Confirmed)
+The requirements limit only the subject.
+- **Agreed:** plain text of at most 5,000 characters, before the variables are filled in. That is far
+  more than a campaign email needs, and stops a huge text from being checked for thousands of people.
 
 ## Delivery
 
