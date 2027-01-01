@@ -46,6 +46,9 @@ var (
 	ErrRefused       = errors.New("the model refused the brief") // a model returns this itself
 )
 
+// MaxAttempts is how many answers a model can give to one brief.
+const MaxAttempts = 2
+
 // proposeTimeout covers everything between the brief and the result: both attempts and the database.
 const proposeTimeout = 30 * time.Second
 
@@ -77,7 +80,7 @@ func Propose(ctx context.Context, db Database, model Model, brief string, now ti
 // ask returns the first valid answer. After an invalid one, it asks once more and says what was wrong.
 // When the model fails, it doesn't ask again: a client for a real API can repeat such requests itself.
 func ask(ctx context.Context, model Model, request Request) (Answer, error) {
-	for range 2 {
+	for range MaxAttempts {
 		data, err := model.ProposeAudience(ctx, request)
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):

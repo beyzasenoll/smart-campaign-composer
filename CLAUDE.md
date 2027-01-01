@@ -9,11 +9,13 @@ Stack: Go backend, Vue.js frontend, Claude API.
 ## Status
 
 Milestones 01, `docs/specs/01-foundation.md`, and 02, `docs/specs/02-audience-rules.md`, are done.
-Milestone 03, `docs/specs/03-claude-audience-and-content.md`, is planned.
+Milestone 03, `docs/specs/03-claude-audience-and-content.md`, is in progress: step 1 of 4, Claude chooses the
+audience, is built.
 
-The Go code is in `backend/`: so far the API with `/healthz`, `/readyz` and `POST /api/audience`, and the
-setup program that creates the tables and the fake customers. The page is in `frontend/`. It finds the
-audience for a brief with a mock model, and shows the system status.
+The Go code is in `backend/`: so far the API with `/healthz`, `/readyz`, `GET /api/model` and
+`POST /api/audience`, the setup program that creates the tables and the fake customers, and the evals. The
+page is in `frontend/`. It finds the audience for a brief with Claude, or with a mock model if there is no
+API key, and shows the system status.
 
 ## Commands
 
@@ -21,6 +23,9 @@ audience for a brief with a mock model, and shows the system status.
   `--build`, code changes are ignored. `docker compose down -v` also deletes the data.
 - `make test` runs all tests in Docker, and every part even if another one fails. `make test-go`,
   `make test-page` and `make test-export` run one part. The containers are defined in `compose.test.yaml`.
+- `make eval` asks the real Claude about the eval briefs and saves the results in `backend/evals/results/`.
+  It costs money, so ask the user first. The containers are defined in `compose.eval.yaml`.
+- `ANTHROPIC_API_KEY= docker compose up --build` uses the mock even if `.env` contains a key.
 - `npm run dev` in `frontend/` serves the page on port 3000 and passes requests on to an API on port 8080.
 - `make export-sessions` copies redacted transcripts to `ai-sessions/`.
 
@@ -34,8 +39,9 @@ The reasons and alternatives are in `DECISIONS.md`.
 - Live updates use Server-Sent Events.
 - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
 - Backend packages are grouped by purpose. So far: `api`, `database` (address and safe error
-  messages), `segment` (asks a model for an audience, checks its answer and finds the people), `llm` (the
-  mock model), `seed` (fake customers) and `testdb` (test databases). Planned: `content`, `campaign` and
+  messages), `segment` (asks a model for an audience, checks its answer and finds the people), `llm` (Claude
+  and the mock model; `audience.md` has the instructions), `seed` (fake customers) and `testdb` (test
+  databases). `backend/evals` has the eval briefs and grades the answers. Planned: `content`, `campaign` and
   `delivery`.
 
 The default model is `claude-sonnet-5-6`. Open requirement questions are in `assumptions.md`. Don't assume

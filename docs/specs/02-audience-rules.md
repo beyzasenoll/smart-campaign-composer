@@ -77,7 +77,8 @@ Listed in the order we plan to build them.
   - The check doesn't know what the city means. "Tell everyone about our new shop in Istanbul" gives an
     error, and the marketer has to leave out the city.
 
-  (verified: `TestProposeRejectsAudienceThatIgnoresACity`)
+  (verified: `TestProposeChecksCitiesInTheBrief`. Milestone 03 replaced the first and the last point: the model
+  can say that a city isn't about the audience.)
 - [x] AC-8: After an invalid answer, the model is asked once more and told the reason. If the second
   answer is valid, it is used. If not, the marketer gets an error and no audience. There is never a
   third attempt. (verified: `TestProposeAsksOnceMoreAfterInvalidAnswer`, `TestProposeWithoutUsableAnswer`)
@@ -164,7 +165,8 @@ Listed in the order we plan to build them.
 
 ## Left for the Claude milestone
 
-The review found these. The mock doesn't trigger the first two.
+The review found these. The mock doesn't trigger the first two. Milestone 03 solved all but the first, which
+only the evals can notice.
 
 - The city check accepts "not in Istanbul" for a brief about customers in Istanbul, because the rule
   contains the city.

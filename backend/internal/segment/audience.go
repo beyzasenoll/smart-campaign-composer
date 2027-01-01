@@ -31,7 +31,7 @@ func Count(ctx context.Context, db Database, rule Rule, now time.Time) (Audience
 	if len(rule.conditions) == 0 && !rule.everyone {
 		return Audience{}, errors.New("count audience: the rule is empty")
 	}
-	where, args := buildWhere(rule, now)
+	where, args := buildWhere(rule, now, nil)
 	sql := `
 		SELECT count(*),
 		       count(*) FILTER (WHERE sms OR email),
@@ -51,13 +51,13 @@ func Count(ctx context.Context, db Database, rule Rule, now time.Time) (Audience
 }
 
 // buildWhere joins the SQL of all conditions. The text consists only of our own SQL and numbered
-// parameters such as $1. Every value goes into args, which PostgreSQL receives separately.
-func buildWhere(rule Rule, now time.Time) (string, []any) {
+// parameters such as $1. Every value goes into args, which PostgreSQL receives separately. The args can
+// already contain the values of another part of the query.
+func buildWhere(rule Rule, now time.Time, args []any) (string, []any) {
 	if rule.everyone {
-		return "true", nil
+		return "true", args
 	}
 	var parts []string
-	var args []any
 	for _, c := range rule.conditions {
 		sql := supported[c.kind].sql
 		for _, value := range []struct {

@@ -44,7 +44,7 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(example_settings(), settings)
 
     def test_programs_get_what_they_read(self):
-        programs = passed_on("compose.yaml")
+        programs = {**passed_on("compose.yaml"), **passed_on("compose.eval.yaml")}
         folders = {f.name: f for f in (BACKEND / "cmd").iterdir()}
         self.assertEqual(programs.keys(), folders.keys())
         for name, folder in folders.items():
@@ -57,6 +57,12 @@ class SettingsTest(unittest.TestCase):
         for folder in (BACKEND / "internal").iterdir():
             if folder.name != "testdb":
                 self.assertEqual(settings_read(folder), set(), folder.name)
+
+    def test_evals_use_the_same_settings(self):
+        """The evals must measure the model that the application uses."""
+        settings = compose_settings("compose.eval.yaml")
+        self.assertIn("CLAUDE_MODEL", settings)
+        self.assertLessEqual(settings.items(), compose_settings("compose.yaml").items())
 
     def test_default_model_is_the_same_everywhere(self):
         code = (BACKEND / "internal/llm/claude.go").read_text()

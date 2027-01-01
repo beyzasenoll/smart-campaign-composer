@@ -519,6 +519,9 @@ Istanbul" selects people in Istanbul. The page shows the rule in words, so the m
   repeated requests and error types.
 - Without `ANTHROPIC_API_KEY`, the mock answers. With a key, a failure of Claude is an error. Switching to
   the mock would show an audience that Claude never saw.
+- The page sends the name of the model it shows with every brief, and the API refuses the brief if another
+  model would read it. Otherwise, after a restart with a key, a page that says "mock" would send briefs to
+  Anthropic. Asking the API every few seconds would only make that less likely.
 - When Claude refuses a brief, the marketer is asked to reword it. No other model steps in.
 - Claude gets the brief, our cities and the variable names, never anything about a customer. The brief is
   passed as data, and Claude has no tools.
@@ -549,6 +552,9 @@ goes to Anthropic and costs money.
 **Decision**
 - Both requests to Claude use a JSON schema. It makes wrong answers rare, but our own checks decide: the
   API doesn't enforce lengths, and an answer can be refused or cut off.
+- The schema is built from the same list of conditions as our check, so the two can't drift apart.
+- The brief is sent as a value inside JSON, apart from our instructions. No text in it can end that value and
+  pretend to be something else. Whether Claude still follows such text is what the evals check.
 - The audience answer also lists cities from our data that the brief names for another reason:
   `"other_cities": ["Istanbul"]`.
 - The audience comes first, and the drafts need a second request. Nothing is written for an audience that
@@ -579,14 +585,16 @@ subject each appear at once, and only the email body grows on the page.
 **Date:** 2027-01-01
 
 **Decision**
-- For now, 10 invented briefs in `evals/`: 5 for audiences and 5 for drafts, each run once. The full sets,
+- For now, 10 invented briefs in `backend/evals/`: 5 for audiences and 5 for drafts, each run once. The full sets,
   28 and 12 briefs run three times each, are optional and come later if at all.
 - Code grades them. An audience is compared with the expected rule, and with the people it finds in the
   fake data. Drafts are checked for limits, variables, language, the discount, and facts that aren't in the
   brief. Rating the tone of a few by hand is optional.
 - The targets are in `docs/specs/03-claude-audience-and-content.md`, set before the first run.
-- `make eval` is separate from `make test` and costs money. A person approves every run.
-- Results are saved with the model, prompt version, tokens, cost and time.
+- `make eval` is separate from `make test` and costs money. A person approves every run. It uses a new
+  database each time, because nobody in old fake data has a cart from the last 30 days.
+- Results are saved with the model, prompt version, tokens, cost and time. The prompt version is calculated
+  from the instructions and the schema, so nobody can forget to change it.
 
 **Alternatives**
 - **A second model as the judge:** can rate the tone of many drafts, but has to be checked against people

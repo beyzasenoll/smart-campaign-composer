@@ -23,46 +23,71 @@ Built in four steps, with a review after each.
 ### Step 1: Claude chooses the audience
 
 **Using Claude**
-- [ ] AC-1: Without `ANTHROPIC_API_KEY`, or with an empty one, the mock answers and nothing is sent to
+- [x] AC-1: Without `ANTHROPIC_API_KEY`, or with an empty one, the mock answers and nothing is sent to
   Anthropic. With a key, Claude answers, using the model in `CLAUDE_MODEL` or else `claude-sonnet-5-6`. If
   Claude fails, the marketer gets an error, never an answer from the mock.
-- [ ] AC-2: Before sending a brief, the marketer sees who will answer: the mock, or Claude with the model's
+  (verified: `TestChooseModel`, `TestAudienceWithoutUsableAnswer`, `test_default_model_is_the_same_everywhere`. With a
+  wrong key in Docker, the page showed an error)
+- [x] AC-2: Before sending a brief, the marketer sees who will answer: the mock, or Claude with the model's
   name. For Claude, the page also says that the brief is sent to Anthropic.
-- [ ] AC-3: Claude gets our instructions, the brief and the list of cities, and nothing about any customer.
+  If the model changes while the page is open, the brief isn't read by anyone. The marketer sees the new
+  model and has to send the brief again.
+  (verified: `AudienceFinder.test.ts`, `TestModelInfo`, `TestAudienceRefusesWrongReader`, and in Docker with a browser)
+- [x] AC-3: Claude gets our instructions, the brief and the list of cities, and nothing about any customer.
   The brief is marked as data, and no text inside it can end that part. Claude has no tools.
-- [ ] AC-4: An answer that is cut off or doesn't follow the schema is invalid. AC-8 of milestone 02 applies:
+  (verified: `TestClaudeSendsOnlyBriefAndCities`, `TestClaudeKeepsTheBriefInItsPlace`)
+- [x] AC-4: An answer that is cut off or doesn't follow the schema is invalid. AC-8 of milestone 02 applies:
   one more try with the reason, then an error.
-- [ ] AC-5: If Claude refuses a brief, the marketer is asked to reword it. Claude isn't asked again.
-- [ ] AC-6: A wrong key, an unknown model, too many requests, an overloaded API and a lost connection each
+  (verified: `TestClaudeStopReasons`, `TestProposeAsksOnceMoreAfterUnusableAnswer`,
+  `TestProposeWithoutUsableAnswer`, `TestClaudeLearnsWhatWasWrong`)
+- [x] AC-5: If Claude refuses a brief, the marketer is asked to reword it. Claude isn't asked again.
+  (verified: `TestClaudeStopReasons`, `TestProposeWithoutUsableAnswer`, `TestAudienceWithoutUsableAnswer`,
+  `AudienceFinder.test.ts`)
+- [x] AC-6: A wrong key, an unknown model, too many requests, an overloaded API and a lost connection each
   give the marketer an error and no audience. Temporary failures are repeated first, within the 30 seconds
   of milestone 02. The log names the kind of failure, the status code and Anthropic's request number. It
   never contains the key, the brief, the answer or the original error.
+  (verified: `TestClaudeFailures`, `TestClaudeStopsWaitingInTime`, `TestAudienceWithoutUsableAnswer`. A wrong key
+  was also tried with the real API)
 
 **Cities and briefs**
-- [ ] AC-7: Every city from our data that the brief names must be in a city condition, or be listed by the
+- [x] AC-7: Every city from our data that the brief names must be in a city condition, or be listed by the
   model as not about the audience. Otherwise the answer is invalid. The page names the listed cities and
   says they weren't used to choose people. A listed city that isn't in the brief, or is also in a
   condition, makes the answer invalid too. This replaces the first point of AC-21 in milestone 02.
-- [ ] AC-8: A city is recognized only as a whole word, or with a Turkish ending such as "İstanbul'da" or
+  (verified: `TestProposeChecksCitiesInTheBrief`, `TestParseAnswerRejects`, `TestAudienceNamesOtherCities`,
+  `AudienceFinder.test.ts`)
+- [x] AC-8: A city is recognized only as a whole word, or with a Turkish ending such as "İstanbul'da" or
   "Bursalı". "Bursary" isn't Bursa.
-- [ ] AC-9: Invisible characters in a brief, such as a zero-width space, don't change the result. A brief
+  (verified: `TestNamesCity`)
+- [x] AC-9: Invisible characters in a brief, such as a zero-width space, don't change the result. A brief
   that contains nothing else counts as empty.
-- [ ] AC-10: A test sends every example brief on the page to the mock and gets an audience.
-- [ ] AC-11: A test fails if a Go program reads a setting that `compose.yaml` doesn't pass on, or if a
+  (verified: `TestCleanBrief`, `TestAudienceRefusesRequest`, `TestAudienceAnswers`)
+- [x] AC-10: A test sends every example brief on the page to the mock and gets an audience.
+  (verified: `TestMockUnderstandsExamplesOnThePage`, and `AudienceFinder.test.ts` for the page)
+- [x] AC-11: A test fails if a Go program reads a setting that `compose.yaml` doesn't pass on, or if a
   setting that users can change is missing from `.env.example`.
+  (verified: `scripts/test_settings.py`)
 
 **Evals for the audience**
-- [ ] AC-12: `make eval` is the only command that runs evals. It first shows the model and the largest
+- [x] AC-12: `make eval` is the only command that runs evals. It first shows the model and the largest
   possible number of requests, and then runs each brief once. Without a key, it says so and stops. `make test` never contacts Anthropic, even if a key is set.
-- [ ] AC-13: Each audience answer is graded as one of these. Tests prove each grade with made-up answers.
+  (verified: `TestRunNeedsKey`, `TestRunAudience`, `test_tests_know_no_key`. `make eval` without a key stopped,
+  and `make test` passed with a fake key set. Its containers have no internet access)
+- [x] AC-13: Each audience answer is graded as one of these. Tests prove each grade with made-up answers.
   - **right:** the expected answer, in any order
   - **too broad:** finds someone in the fake data whom the expected audience doesn't include, or any
     audience where none was expected
   - **wrong:** anything else, including errors
-- [ ] AC-14: Each run saves a file with the date, model, effort, prompt version, and the answer, grade,
+
+  (verified: `TestGradeAudience`, `TestFindsOthers`, `TestRuleEqual`)
+- [x] AC-14: Each run saves a file with the date, model, effort, prompt version, and the answer, grade,
   tokens, cost and time of every request. It never contains the key.
-- [ ] AC-15: The 5 pilot briefs ran once with the default model, and the user has seen the results, the
+  (verified: `TestSave`, `TestRunAudience`, and the saved file of the first run)
+- [x] AC-15: The 5 pilot briefs ran once with the default model, and the user has seen the results, the
   measured cost and the expected cost of the full set. Nothing more runs until they agree.
+  Ran on 2027-01-01: 5 right, none too broad, none wrong, for $0.0444. The full set would cost about $0.75.
+  (verified: `backend/evals/results/audience-2027-01-01-092355.json`, seen by the user)
 
 ### Step 2: Variables and limits
 
