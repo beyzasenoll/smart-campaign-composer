@@ -314,6 +314,37 @@ func TestManyClicksAtOnce(t *testing.T) {
 	}
 }
 
+// Workers take messages that are due, and a message of a campaign that wasn't started is never due.
+func TestStartReleasesOnlyItsMessages(t *testing.T) {
+	t.Parallel()
+
+	db := newShop(t)
+	other, c := approved(t, db), approved(t, db)
+	due := func(c campaign.Campaign) (n int) {
+		t.Helper()
+		if err := db.QueryRow(t.Context(), "SELECT count(*) FROM messages WHERE campaign_id = $1 AND next_attempt_at <= now()", c.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := due(c); n != 0 {
+		t.Errorf("%d messages are due before the start, want 0", n)
+	}
+	start(t, db, c)
+	if n := due(c); n != 4 {
+		t.Errorf("%d messages are due after the start, want 4", n)
+	}
+	if n := due(other); n != 0 {
+		t.Errorf("%d messages of another campaign are due, want 0", n)
+	}
+
+	exec(t, db, "UPDATE messages SET next_attempt_at = 'infinity' WHERE campaign_id = $1", c.ID)
+	start(t, db, c) // a second click
+	if n := due(c); n != 0 {
+		t.Errorf("starting again made %d messages due, want 0", n)
+	}
+}
+
 // Whichever comes first wins. A campaign must never be started with other texts than the approved ones.
 func TestStartAndEditAtOnce(t *testing.T) {
 	t.Parallel()

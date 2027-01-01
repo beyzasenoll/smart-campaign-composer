@@ -105,7 +105,12 @@ func Start(ctx context.Context, db Database, id int64, version int32) error {
 		case saved.started:
 			return nil
 		}
-		_, err := tx.Exec(ctx, "UPDATE campaigns SET started_at = now() WHERE id = $1", id)
-		return err
+		if _, err := tx.Exec(ctx, "UPDATE campaigns SET started_at = now() WHERE id = $1", id); err != nil {
+			return fmt.Errorf("start campaign: %w", err)
+		}
+		if _, err := tx.Exec(ctx, "UPDATE messages SET next_attempt_at = now() WHERE campaign_id = $1", id); err != nil {
+			return fmt.Errorf("release messages: %w", err)
+		}
+		return nil
 	})
 }

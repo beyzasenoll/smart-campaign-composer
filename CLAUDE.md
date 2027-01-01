@@ -10,11 +10,12 @@ Stack: Go backend, Vue.js frontend, Claude API.
 
 Milestones 01, `docs/specs/01-foundation.md`, 02, `docs/specs/02-audience-rules.md`, and 03,
 `docs/specs/03-claude-audience-and-content.md`, are done. Milestone 04,
-`docs/specs/04-approval-and-delivery.md`, is in progress: approval is built, sending is not.
+`docs/specs/04-approval-and-delivery.md`, is in progress: approval and sending are built, the
+dashboard and metrics are not.
 
 The Go code is in `backend/`: so far the API with `/healthz`, `/readyz`, `GET /api/model`,
 `POST /api/audience`, `POST /api/drafts` and the routes of a campaign in `internal/api/campaigns.go`, the setup
-program that creates the tables and the fake customers, and the evals. The page is in `frontend/`. It finds the
+program that creates the tables and the fake customers, the worker, the mock provider and the evals. The page is in `frontend/`. It finds the
 audience for a brief, shows the drafts while they are written, checks every edit, and lets the marketer approve and
 start the campaign. It uses Claude, or a mock model if there is no API key. It also shows the system status.
 
@@ -42,9 +43,10 @@ The reasons and alternatives are in `DECISIONS.md`.
 - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
 - Backend packages are grouped by purpose. So far: `api`, `database` (address and safe error
   messages), `segment` (asks a model for an audience, checks its answer and finds the people), `content` (asks a
-  model for the texts, fills in variables and checks the limits), `campaign` (saves, approves and starts), `llm` (Claude and the mock model; `audience.md`
+  model for the texts, fills in variables and checks the limits), `campaign` (saves, approves and starts), `delivery` (the queue and the worker),
+  `provider` (the mock provider), `health` (checks that all servers share), `llm` (Claude and the mock model; `audience.md`
   and `draft.md` have the instructions), `seed` (fake customers) and `testdb` (test databases).
-  `backend/evals` has the eval briefs and grades the answers. Planned: `delivery`.
+  `backend/evals` has the eval briefs and grades the answers.
 
 The default model is `claude-sonnet-5-6`. Open requirement questions are in `assumptions.md`. Don't assume
 an answer. Present the options and trade-offs, and let the user decide.

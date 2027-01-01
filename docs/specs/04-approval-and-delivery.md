@@ -41,31 +41,45 @@ Built in three steps, with a review after each.
 ### Step 2: Delivery
 
 **Mock provider**
-- [ ] AC-7: It accepts SMS and emails over HTTP and sends nothing. Most requests succeed. Some are slow, rejected, or
+- [x] AC-7: It accepts SMS and emails over HTTP and sends nothing. Most requests succeed. Some are slow, rejected, or
   answered with 5xx or 429, and some lose the connection before or after the message was accepted. `Retry-After` comes
   as seconds or as a date. More than 100 requests in a second on one channel also get a 429. The shares can be set in
   `.env`.
-- [ ] AC-8: It accepts each idempotency key only once, also if two requests arrive together or it was restarted in
+  (verified: `TestFaults`, `TestShares`, `TestRetryAfterInBothFormats`, `TestLimitsEachChannel`, `TestReadShares`)
+- [x] AC-8: It accepts each idempotency key only once, also if two requests arrive together or it was restarted in
   between. A repeat gets the same answer and is counted.
+  (verified: `TestAcceptsEachKeyOnce`, `TestAcceptsSimultaneousRequestsOnce`)
 
 **Workers**
-- [ ] AC-9: Two workers run by default. They send only messages of started campaigns, and never the same one at the
+- [x] AC-9: Two workers run by default. They send only messages of started campaigns, and never the same one at the
   same time.
-- [ ] AC-10: Consent is checked right before every request, including repeats. Whoever has withdrawn it for that channel
+  (verified: `TestTwoWorkersSendEachMessageOnce`, `TestStartReleasesOnlyItsMessages`, `TestTakeover`, and in Docker)
+- [x] AC-10: Consent is checked right before every request, including repeats. Whoever has withdrawn it for that channel
   is skipped.
-- [ ] AC-11: Requests are repeated with the same key after a 5xx, a timeout or a lost connection, with growing waits.
+  (verified: `TestConsent`)
+- [x] AC-11: Requests are repeated with the same key after a 5xx, a timeout or a lost connection, with growing waits.
   Another 4xx fails at once.
-- [ ] AC-12: After a 429, no worker uses that channel until `Retry-After` is over, in both formats. The other channel goes
+  (verified: `TestResults`, `TestWaitsGrow`, `TestWaitAfter`, `TestNoHiddenRepeats`, `TestRepeatsComeFirst`)
+- [x] AC-12: After a 429, no worker uses that channel until `Retry-After` is over, in both formats. The other channel goes
   on. If the header is missing or unreadable, the usual wait applies.
-- [ ] AC-13: A message gets at most 8 requests, and 429s count. Then it is "failed", or "unknown" if one of them may have
+  (verified: `TestThrottled`, `TestParseRetryAfter`)
+- [x] AC-13: A message gets at most 8 requests, and 429s count. Then it is "failed", or "unknown" if one of them may have
   been accepted.
-- [ ] AC-14: A worker that is stopped finishes its current requests first. If it crashes, another one takes over its
+  (verified: `TestResults`, `TestThrottled`, `TestProviderIsDown`, `TestTakeover`)
+- [x] AC-14: A worker that is stopped finishes its current requests first. If it crashes, another one takes over its
   messages after about 30 seconds, with the same keys.
-- [ ] AC-15: While both workers send, the provider receives at most 100 requests per channel in any one second,
+  (verified: `TestStoppedWorkerFinishesItsRequests`,
+  `TestProgramFinishesItsRequestsWhenStopped`, `TestTakeover`, `TestDatabaseIsAway`. In Docker, 17 requests of a killed
+  worker were repeated after 30.0 to 31.4 seconds)
+- [x] AC-15: While both workers send, the provider receives at most 100 requests per channel in any one second,
   including repeats. This is measured at the provider, in an automated test and with two containers in Docker. In
   both, each worker has sent a part, and some requests were repeats.
-- [ ] AC-16: The worker and the provider have health checks. Their logs never contain a text, name, address or connection
+  (verified: `TestLimitIsShared`. In Docker, a campaign with 6,242
+  messages needed 6,664 requests, and the provider measured at most 97 per second on both channels)
+- [x] AC-16: The worker and the provider have health checks. Their logs never contain a text, name, address or connection
   detail.
+  (verified: `TestProgramFinishesItsRequestsWhenStopped`, `TestLogHasNoCustomerData`, `TestDatabaseIsAway`,
+  `TestRefusesBadRequests`, `TestWithoutDatabase`, and the health of the containers in Docker)
 
 ### Step 3: Dashboard and metrics
 

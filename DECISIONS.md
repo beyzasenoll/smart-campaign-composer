@@ -665,6 +665,8 @@ browser can't be trusted to say what that was.
 - HTTP 429 also uses up one of the 8. It pauses the whole channel, so only the few requests already on their way
   are affected, and all other messages wait without losing an attempt.
 - A request is cancelled after 5 seconds. A claim on a message expires after 30.
+- Repeats that are due go before messages that were never sent. Otherwise they would wait until a big campaign has
+  sent everything else, which took up to 30 seconds longer in a test with 6,000 messages.
 - We send 95 requests per second and channel, not 100 as in D-3. Delays in the network can push requests closer
   together, and this leaves room for about 50 ms. The time comes from the database, because computers' clocks differ.
 

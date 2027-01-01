@@ -42,6 +42,43 @@ services:
       setup:
         condition: service_completed_successfully
 
+  # Sends the messages of started campaigns.
+  worker:
+    build: backend
+    command: worker
+    environment:
+      WORKER_ADDR: :8080
+      DATABASE_URL: *database-url
+      PROVIDER_URL: http://provider:8080
+    deploy:
+      replicas: 2
+    healthcheck: &healthcheck
+      test: wget -q -O /dev/null http://127.0.0.1:8080/readyz
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      start_interval: 1s
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+  # Pretends to be a provider for SMS and email, and fails as often as the settings say. It sends nothing.
+  provider:
+    build: backend
+    command: mockprovider
+    environment:
+      PROVIDER_ADDR: :8080
+      DATABASE_URL: *database-url
+      PROVIDER_ERROR_PERCENT: ${PROVIDER_ERROR_PERCENT:-3}
+      PROVIDER_THROTTLED_PERCENT: ${PROVIDER_THROTTLED_PERCENT:-0.2}
+      PROVIDER_REJECTED_PERCENT: ${PROVIDER_REJECTED_PERCENT:-1}
+      PROVIDER_LOST_PERCENT: ${PROVIDER_LOST_PERCENT:-2}
+      PROVIDER_SILENT_PERCENT: ${PROVIDER_SILENT_PERCENT:-1}
+    healthcheck: *healthcheck
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
   # Doesn't wait for the API, so that it can show when the API is missing.
   page:
     build: frontend
