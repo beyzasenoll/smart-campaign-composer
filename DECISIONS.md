@@ -701,10 +701,16 @@ Real providers also forget keys after some time, often a day.
 **Decision:** The dashboard and `/metrics` both calculate their numbers from the messages and attempts. `/metrics` is
 part of the API and uses the text format of Prometheus, which we write ourselves. We don't run Prometheus.
 
+The page gets all campaigns with all numbers in one Server-Sent Events stream, every second. Each event is complete,
+so a page that was reloaded or lost its connection needs nothing else.
+
 **Alternatives**
 - **Counters inside each worker:** the usual way, but a restart sets them to zero, and something would have to add
   up the workers.
 - **The official Go library for Prometheus:** right for many metrics, but a new dependency for a handful of lines.
 - **Prometheus and Grafana in Docker Compose:** two more containers that nobody needs to see a campaign's progress.
+- **A list of campaigns and a stream for each one:** less data in each event, but browsers open only 6 connections to
+  one address, and the page would have to put both together.
 
-**Cost:** Each request to `/metrics` counts rows. With millions of messages, we would need counters.
+**Cost:** Each request to `/metrics`, and each second of an open page, counts rows. That took 15 ms with
+6,000 messages. With millions of messages, we would need counters.

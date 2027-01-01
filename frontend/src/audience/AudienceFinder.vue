@@ -41,6 +41,9 @@ function startOver() {
   brief.value = ''
 }
 
+// The list of campaigns below has no buttons for the one on the screen.
+defineExpose({ campaignId: computed(() => drafts.value?.campaignId) })
+
 watch(result, (latest) => {
   if (latest && 'error' in latest && latest.error === 'model_changed') refresh()
 })

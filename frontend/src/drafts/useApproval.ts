@@ -31,13 +31,13 @@ export function useApproval() {
     }
   }
 
-  async function cancel(campaign: Campaign) {
+  async function cancel(campaign: Pick<Campaign, 'id'>) {
     const failure = await send('canceling', 'DELETE', `${campaign.id}/approval`)
     if (!failure) state.value = 'open'
     else state.value = failure.error === 'already_started' ? 'started' : 'approved'
   }
 
-  async function start(campaign: Campaign) {
+  async function start(campaign: Pick<Campaign, 'id' | 'version'>) {
     const failure = await send('starting', 'POST', `${campaign.id}/start`, { version: campaign.version })
     if (!failure) state.value = 'started'
     else state.value = failure.error === 'not_approved' || failure.error === 'old_version' ? 'open' : 'approved'

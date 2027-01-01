@@ -83,19 +83,25 @@ Built in three steps, with a review after each.
 
 ### Step 3: Dashboard and metrics
 
-- [ ] AC-17: The page lists approved and started campaigns, also after a reload. An approved one can be started there, or
+- [x] AC-17: The page lists approved and started campaigns, also after a reload. An approved one can be started there, or
   its approval cancelled.
-- [ ] AC-18: For each channel of a campaign, the page shows how many messages are waiting, sent, skipped, failed and
+  (verified: `TestLatest`, `TestLatestShowsWhatMatters`, `CampaignList.test.ts`, and in Docker with a browser)
+- [x] AC-18: For each channel of a campaign, the page shows how many messages are waiting, sent, skipped, failed and
   unknown, and also requests per second, repeats, 429s, the average response time and a pause. It updates within 2
   seconds, without a reload.
-- [ ] AC-19: If the connection is lost, the page says that the numbers are old. It reconnects by itself and then shows
+  (verified: `TestLatest`, `TestProgressArrivesByItself`, `CampaignList.test.ts`, and in Docker with a browser)
+- [x] AC-19: If the connection is lost, the page says that the numbers are old. It reconnects by itself and then shows
   the current state.
-- [ ] AC-20: `/metrics` gives the totals of all campaigns and both workers in the Prometheus format: messages by channel
+  (verified: `TestProgressEndsWithoutDatabase`, `CampaignList.test.ts`, and in Docker by stopping the API)
+- [x] AC-20: `/metrics` gives the totals of all campaigns and both workers in the Prometheus format: messages by channel
   and status, requests by channel and result, and response times. It contains no customer data or texts. Without the
   database, it answers 503.
-- [ ] AC-21: After `docker compose up --build` without a key, the example brief can be approved, started and watched
+  (verified: `TestMetrics`, `TestMetricsWithoutDatabase`, `TestReadTotals`, and in Docker)
+- [x] AC-21: After `docker compose up --build` without a key, the example brief can be approved, started and watched
   until it finishes, even if one worker is killed on the way. The provider then has accepted every "sent" message exactly
   once.
+  (verified: in Docker with a browser. One worker was killed
+  halfway. 595 of 599 messages were sent, each accepted exactly once, and the provider had rejected the other 4)
 
 ## Edge cases
 

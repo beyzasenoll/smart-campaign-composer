@@ -62,7 +62,7 @@ const status = computed(() => {
   if (props.outdated) {
     return "Outdated: you have changed the brief since these messages were written. They can't be approved like this. Find the audience again to get new ones, or undo the change to the brief."
   }
-  if (approvalState.value === 'started') return 'The campaign has been started. It can no longer be changed.'
+  if (approvalState.value === 'started') return 'The campaign has been started, and can no longer be changed. See below how far it is.'
   if (locked.value && approvalState.value !== 'approving') {
     return 'Approved. Nothing has been sent yet. To change the messages, you have to cancel the approval.'
   }
@@ -128,7 +128,7 @@ async function approve() {
   else if (approvalError.value === 'old_version') checkAgain()
 }
 
-defineExpose({ edited, mayReplace, locked })
+defineExpose({ edited, mayReplace, locked, campaignId: computed(() => campaign.value?.id) })
 
 onMounted(write)
 watch(error, (latest) => {

@@ -10,14 +10,15 @@ Stack: Go backend, Vue.js frontend, Claude API.
 
 Milestones 01, `docs/specs/01-foundation.md`, 02, `docs/specs/02-audience-rules.md`, and 03,
 `docs/specs/03-claude-audience-and-content.md`, are done. Milestone 04,
-`docs/specs/04-approval-and-delivery.md`, is in progress: approval and sending are built, the
-dashboard and metrics are not.
+`docs/specs/04-approval-and-delivery.md`, is built but not reviewed yet.
 
-The Go code is in `backend/`: so far the API with `/healthz`, `/readyz`, `GET /api/model`,
-`POST /api/audience`, `POST /api/drafts` and the routes of a campaign in `internal/api/campaigns.go`, the setup
-program that creates the tables and the fake customers, the worker, the mock provider and the evals. The page is in `frontend/`. It finds the
-audience for a brief, shows the drafts while they are written, checks every edit, and lets the marketer approve and
-start the campaign. It uses Claude, or a mock model if there is no API key. It also shows the system status.
+The Go code is in `backend/`. The programs in `backend/cmd` are the API, the worker, the mock provider, the setup
+program that creates the tables and the fake customers, and the evals. All routes of the API are in
+`internal/api/api.go`.
+
+The page is in `frontend/`. It finds the audience for a brief, shows the drafts while they are written, checks every
+edit, and lets the marketer approve and start the campaign. Below, it shows all campaigns with live numbers, and the
+system status. It uses Claude, or a mock model if there is no API key.
 
 ## Commands
 
@@ -25,6 +26,7 @@ start the campaign. It uses Claude, or a mock model if there is no API key. It a
   `--build`, code changes are ignored. `docker compose down -v` also deletes the data.
 - `make test` runs all tests in Docker, and every part even if another one fails. `make test-go`,
   `make test-page` and `make test-export` run one part. The containers are defined in `compose.test.yaml`.
+- `docker compose exec provider wget -qO- http://127.0.0.1:8080/stats` shows what the mock provider has received.
 - `make eval SET=audience` or `SET=drafts` asks the real Claude about 5 briefs and saves the results in
   `backend/evals/results/`. It costs money, so ask the user first. The containers are defined in
   `compose.eval.yaml`.
@@ -41,12 +43,17 @@ The reasons and alternatives are in `DECISIONS.md`.
   setup program runs migrations and creates the fake data before they start.
 - Live updates use Server-Sent Events.
 - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
-- Backend packages are grouped by purpose. So far: `api`, `database` (address and safe error
-  messages), `segment` (asks a model for an audience, checks its answer and finds the people), `content` (asks a
-  model for the texts, fills in variables and checks the limits), `campaign` (saves, approves and starts), `delivery` (the queue and the worker),
-  `provider` (the mock provider), `health` (checks that all servers share), `llm` (Claude and the mock model; `audience.md`
-  and `draft.md` have the instructions), `seed` (fake customers) and `testdb` (test databases).
-  `backend/evals` has the eval briefs and grades the answers.
+- Backend packages are grouped by purpose:
+  - `api`: routes, live updates and `/metrics`
+  - `segment`: asks a model for an audience, checks its answer and finds the people
+  - `content`: asks a model for the texts, fills in variables and checks the limits
+  - `campaign`: saves, approves and starts campaigns, and counts how far they are
+  - `delivery`: the queue and the worker
+  - `provider`: the mock provider
+  - `llm`: Claude and the mock model. `audience.md` and `draft.md` have the instructions
+  - `database` (address and safe error messages), `health` (checks that all servers share), `seed` (fake customers)
+    and `testdb` (test databases)
+  - `backend/evals` has the eval briefs and grades the answers
 
 The default model is `claude-sonnet-5-6`. Open requirement questions are in `assumptions.md`. Don't assume
 an answer. Present the options and trade-offs, and let the user decide.

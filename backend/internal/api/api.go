@@ -42,6 +42,8 @@ func NewHandler(db Database, model Model, modelName string, logger *slog.Logger)
 	mux.HandleFunc("POST /api/campaigns/{id}/approval", handleApprove(db, logger))
 	mux.HandleFunc("DELETE /api/campaigns/{id}/approval", handleCancel(db, logger))
 	mux.HandleFunc("POST /api/campaigns/{id}/start", handleStart(db, logger))
+	mux.HandleFunc("GET /api/campaigns/events", handleProgress(db, logger))
+	mux.HandleFunc("GET /metrics", handleMetrics(db, logger))
 
 	protection := http.NewCrossOriginProtection()
 	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeError(w, wrongOrigin) }))
