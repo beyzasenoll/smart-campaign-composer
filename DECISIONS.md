@@ -443,6 +443,8 @@ model must never run.
 - The mock has to account for every word. If one is left that it doesn't know, it gives no rule and
   names it. So it can never ignore part of a brief, which A-12 in `assumptions.md` forbids. Few words are
   ignored everywhere. "But" isn't one of them: "everyone but those in Istanbul" would select Istanbul.
+- When a brief can mean two audiences, the mock refuses it instead of guessing. "But" is understood only
+  where it can't mean "except", and a city to include can't follow one to exclude.
 - After an invalid answer, the model is asked once more, with its answer and the reason. After a second
   one, the marketer sees an error.
 - The marketer waits at most 30 seconds for both attempts and the database together. A limit for each
@@ -455,7 +457,8 @@ model must never run.
   status code and the request number.
 - If the brief names a city from our data and the audience ignores it, the answer is invalid. "Everyone"
   for a brief about customers in Istanbul would reach about three times as many people. The model gets
-  its second attempt with this reason, and then the marketer sees an error.
+  its second attempt with this reason, and then the marketer sees an error. AC-21 in
+  `docs/specs/02-audience-rules.md` describes the check.
 - Our code can't check whether an answer fits the rest of the brief. The page therefore shows the audience
   in plain words with its size, a person has to approve it, and Claude's answers need evals.
 - Tests that need bad or slow answers use their own fake model. No special words in a brief trigger

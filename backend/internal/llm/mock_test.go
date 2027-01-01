@@ -57,6 +57,11 @@ func TestMockUnderstandsConditions(t *testing.T) {
 		{"Remind people who are not in Istanbul.", []string{in("not_in", `"Istanbul"`)}},
 		{"Remind people who don’t live in Istanbul or Ankara.", []string{in("not_in", `"Istanbul","Ankara"`)}},
 		{"Remind customers outside Istanbul.", []string{in("not_in", `"Istanbul"`)}},
+		{"Remind customers outside Istanbul and Ankara.", []string{in("not_in", `"Istanbul","Ankara"`)}},
+		{"Remind everyone from Istanbul or Ankara.", []string{in("in", `"Istanbul","Ankara"`)}},
+		{"Remind all customers, but not in Istanbul or Ankara.", []string{in("not_in", `"Istanbul","Ankara"`)}},
+		{"Remind customers in Istanbul or Izmir, but not in Ankara.", []string{in("in", `"Istanbul","Izmir"`), in("not_in", `"Ankara"`)}},
+		{"Remind customers in Istanbul and not in Ankara or Izmir.", []string{in("in", `"Istanbul"`), in("not_in", `"Ankara","Izmir"`)}},
 
 		{"Tell customers who signed up in the last 7 days.", []string{days("signup", "within_days", 7)}},
 		{"Tell people who joined within the past 2 weeks.", []string{days("signup", "within_days", 14)}},
@@ -83,6 +88,7 @@ func TestMockUnderstandsConditions(t *testing.T) {
 
 		// The brief asks for another meaning of "without buying" itself.
 		{"Remind customers who added items to their cart in the last 30 days but never bought anything.", []string{recentCart, never}},
+		{"Remind customers who abandoned their cart in the last 30 days, but have never bought anything.", []string{recentCart, never}},
 		{"Remind customers who added items to their cart in the last 30 days and haven't bought anything in the last 10 days.",
 			[]string{recentCart, days("last_purchase", "not_within_days", 10)}},
 
@@ -179,11 +185,17 @@ func TestMockNamesWhatItCannotUse(t *testing.T) {
 		{"Remind everyone except customers in Istanbul.", []string{"except customers"}},
 		{"Remind everyone but those in Istanbul.", []string{"but those"}},
 		{"Remind customers who bought something in the last 30 days or never bought anything.", []string{"or"}},
-		{"Remind customers who are not in Istanbul or in Ankara.", []string{"or"}},
+		{"Remind customers who are not in Istanbul or in Ankara.", []string{"or in Ankara"}},
 		{"Remind customers who didn't add items to their cart in the last 30 days.",
 			[]string{"who didn't add items to their cart in the last 30 days"}},
 		{"Remind customers who haven't signed up in the last 30 days.", []string{"who haven't"}},
 		{"İstanbul'da oturmayan müşterilere %30 indirimi hatırlat.", []string{"İstanbul'da oturmayan"}},
+
+		// After "not in Istanbul", it isn't clear whether another city is excluded too.
+		{"Remind customers who are not in Istanbul and in Ankara.", []string{"in Ankara"}},
+		{"Remind people who don't live in Istanbul, in Ankara.", []string{"in Ankara"}},
+		{"Remind customers outside Istanbul and from Ankara or Izmir.", []string{"from Ankara or Izmir"}},
+		{"Remind customers who are not in Istanbul. Offer 30% off in Ankara.", []string{"in Ankara"}},
 
 		// Two groups of people would need an "or" between conditions.
 		{"Remind customers in Istanbul and people who never bought anything.", []string{"people"}},
@@ -204,6 +216,30 @@ func TestMockNamesWhatItCannotUse(t *testing.T) {
 				t.Errorf("unsupported parts = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// "Everyone but" excludes what follows. Reading "but" as "and" would select exactly the wrong people.
+func TestMockNeverTurnsAnExceptionAround(t *testing.T) {
+	t.Parallel()
+
+	for _, who := range []string{"", "who ", "those who ", "people who "} {
+		for _, exception := range []string{
+			"in Istanbul", "live in Istanbul", "outside Istanbul", "are not in Istanbul", "don't live in Istanbul", "not living in Istanbul",
+			"signed up in the last 30 days", "signed up more than 30 days ago",
+			"left items in their cart in the last 30 days", "abandoned their cart", "abandoned their cart in the last 30 days",
+			"added items to their cart in the last 30 days but didn't buy",
+			"bought something in the last 30 days", "haven't bought anything in the last 30 days", "without buying in the last 30 days",
+			"with no purchases in the last 30 days", "never bought anything in the last 30 days",
+			"never bought anything", "have never bought anything", "spent at least 500 lira in the last 30 days",
+		} {
+			for _, everyone := range []string{"everyone", "all customers", "everyone in Ankara", "customers in Ankara,"} {
+				brief := "Remind " + everyone + " but " + who + exception + "."
+				if got := ask(t, brief); len(unsupportedParts(t, got)) == 0 {
+					t.Errorf("%q: answer = %s, want unsupported parts", brief, got)
+				}
+			}
+		}
 	}
 }
 

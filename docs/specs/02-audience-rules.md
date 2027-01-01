@@ -68,6 +68,16 @@ Listed in the order we plan to build them.
   can't filter by, or "the brief names no audience". Anything else is invalid. "Everyone" matches all
   customers, but counts only the reachable ones as reachable. (verified: `TestParseAnswerAccepts`,
   `TestParseAnswerEveryone`, `TestParseAnswerRejects`, `TestProposeUsesValidAnswer`)
+- [x] AC-21: An audience that ignores a city in the brief is an invalid answer, so AC-8 applies. Added after
+  the review, because "everyone" for a brief about Istanbul would reach about three times as many people.
+  - Each city from our data that the brief names must be in a city condition of the rule. "Everyone" has no
+    conditions, so it is invalid as soon as the brief names one of our cities.
+  - "İSTANBUL", "Istanbul" and "İstanbul'da" are the same city. A city we don't have isn't checked.
+  - The check doesn't apply when the answer is "unsupported" or "names no audience".
+  - The check doesn't know what the city means. "Tell everyone about our new shop in Istanbul" gives an
+    error, and the marketer has to leave out the city.
+
+  (verified: `TestProposeRejectsAudienceThatIgnoresACity`)
 - [x] AC-8: After an invalid answer, the model is asked once more and told the reason. If the second
   answer is valid, it is used. If not, the marketer gets an error and no audience. There is never a
   third attempt. (verified: `TestProposeAsksOnceMoreAfterInvalidAnswer`, `TestProposeWithoutUsableAnswer`)
@@ -97,8 +107,11 @@ Listed in the order we plan to build them.
   - things we don't store, such as "women over 40", and words it has never seen, such as "left-handed"
   - a city that isn't in our data, and a period longer than 365 days
   - "not", "or", "except" and similar words outside a known condition, which are never filler
+  - briefs that can mean two audiences, such as "everyone but who never bought anything" and "not in
+    Istanbul and in Ankara"
 
-  (verified: `TestMockNamesWhatItCannotUse`, `TestMockNoticesEveryExtraWord`)
+  (verified: `TestMockNamesWhatItCannotUse`, `TestMockNoticesEveryExtraWord`,
+  `TestMockNeverTurnsAnExceptionAround`)
 - [x] AC-13: "Everyone" is the answer only when the brief says so, for example "all customers". When
   the mock knows every word, but none describes an audience, it answers that the brief names none.
   (verified: `TestMockTellsEveryoneFromNoAudience`)
@@ -110,6 +123,7 @@ Listed in the order we plan to build them.
 - [x] AC-15: When the database can't be used, the marketer gets an error and no audience. The log says
   why, without connection details. No log entry contains the brief. (verified:
   `TestAudienceWhileDatabaseIsDown`, `TestAudienceWhenDatabaseFails`, `TestAudienceWithoutUsableAnswer`,
+  `TestAudienceWhenModelIsTooSlow`,
   `TestProposeWithoutUsableAnswer`)
 
 **The page**
@@ -144,8 +158,21 @@ Listed in the order we plan to build them.
 | Conditions that exclude each other | AC-4, AC-16 (shows 0) |
 | Part of the brief is supported and part isn't | AC-7, AC-12 (no audience) |
 | "İstanbul", "istanbul" and "İstanbul'da" | AC-10, AC-11 |
-| "People who are not in Istanbul", "in Istanbul or Ankara" | AC-10, AC-12 (understood or refused, never the opposite) |
+| "People who are not in Istanbul", "in Istanbul or Ankara", "in Izmir, but not in Ankara" | AC-10, AC-12 (understood or refused, never the opposite) |
+| The brief names a city, but the model's audience ignores it | AC-21 |
 | The model returns an empty rule | AC-1, AC-8 |
+
+## Left for the Claude milestone
+
+The review found these. The mock doesn't trigger the first two.
+
+- The city check accepts "not in Istanbul" for a brief about customers in Istanbul, because the rule
+  contains the city.
+- The city check compares the start of each word, so "bursary" counts as Bursa. A correct "everyone" would
+  then be refused.
+- A brief with an invisible character, such as a zero-width space, is refused with a part that looks empty.
+- Nothing checks automatically that the mock understands the example briefs on the page. They were checked
+  once by hand.
 
 ## Out of scope
 

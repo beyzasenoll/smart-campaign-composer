@@ -22,6 +22,8 @@ type condition struct {
 	Cities   []string       `json:"cities,omitzero"`
 	Days     int            `json:"days,omitzero"`
 	Amount   jsontext.Value `json:"amount,omitzero"`
+
+	place int // the first word of its phrase in the brief, not part of the answer
 }
 
 // The conditions of a rule are sorted in this order, so the same audience gives the same answer.
@@ -29,7 +31,8 @@ var fieldOrder = []string{"city", "signup", "last_cart_add", "last_purchase", "t
 
 // Words that say nothing about the audience wherever they are. Keep this list short: every word here is
 // ignored. "But", "who", "or" and "not" must never be here. "Everyone but those in Istanbul" would
-// otherwise select exactly the wrong people.
+// otherwise select exactly the wrong people. For the same reason, "but" belongs to a phrase only where it
+// can't mean "except": between a filled cart and "didn't buy", and in "but not in Istanbul".
 var fillers = []string{
 	".", ",", "and", "to", "for", "please", "remind", "tell", "notify", "contact", "invite", "message", "send", "offer", "give",
 	"ve", "hatirlat", "gonder",
@@ -39,7 +42,7 @@ var fillers = []string{
 const (
 	who  = `(?:who |that )?`
 	have = `(?:have |has )?`
-	but  = `(?:, )?(?:but |and )?`
+	but  = `(?:, )?(?:but |and )?` // only inside a phrase, never at its start
 
 	period     = `(?:in|within|over|during) the (?:last|past) (\d+) (days?|weeks?)`
 	bought     = `(?:bought|purchased|ordered|made a purchase|placed an order)`
@@ -71,6 +74,9 @@ type phrase struct {
 
 // Longer phrases come first. Otherwise a part of them would be taken for something else.
 var conditionPhrases = []phrase{
+	{whole(who + have + `(?:` + filledCart + `|` + leftCart + `) ` + period + `(?: ,)? but ` + never), func(g []string) []condition {
+		return []condition{within("last_cart_add", g[0], g[1]), neverBought}
+	}},
 	// Only after filling a cart can "without buying" mean "not since then".
 	{whole(who + have + filledCart + ` ` + period + ` ` + but + notBought + ` ` + period), func(g []string) []condition {
 		return []condition{within("last_cart_add", g[0], g[1]), notWithin("last_purchase", g[2], g[3])}
@@ -85,11 +91,9 @@ var conditionPhrases = []phrase{
 		return []condition{within("last_cart_add", g[0], g[1])}
 	}},
 
-	{whole(but + who + `(?:` + haveNotBought + `(?: anything)?|` + never + `|` + withoutBuying + `(?: anything)?|with no purchases?) ` + period),
+	{whole(who + `(?:` + haveNotBought + `(?: anything)?|` + never + `|` + withoutBuying + `(?: anything)?|with no purchases?) ` + period),
 		func(g []string) []condition { return []condition{notWithin("last_purchase", g[0], g[1])} }},
-	{whole(but + who + never), func([]string) []condition {
-		return []condition{{Field: "last_purchase", Operator: "never"}}
-	}},
+	{whole(who + never), func([]string) []condition { return []condition{neverBought} }},
 	{whole(who + have + bought + `(?: something| anything)? ` + period), func(g []string) []condition {
 		return []condition{within("last_purchase", g[0], g[1])}
 	}},
@@ -136,7 +140,7 @@ func cityPhrases(cities []string) []phrase {
 	}
 	return []phrase{
 		// "Not in Istanbul or in Ankara" can mean two things, so "in" can't be repeated here.
-		{whole(but + who + `(?:` + not + live + `|outside (?:of )?)(` + city + `(?:` + and + city + `)*)`), read("not_in")},
+		{whole(`(?:` + who + not + live + `|but not (?:in|from) |outside (?:of )?)(` + city + `(?:` + and + city + `)*)`), read("not_in")},
 		{whole(who + `(?:are |is )?` + live + `(` + city + `(?:` + and + `(?:in |from )?` + city + `)*)`), read("in")},
 		{whole(`(` + city + `)'?[dt][ae](?:ki| oturan| yasayan)`), read("in")},
 	}
@@ -164,7 +168,10 @@ func whole(pattern string) *regexp.Regexp {
 	return regexp.MustCompile(`(?:^| )(?:` + pattern + `)(?: |$)`)
 }
 
-var notSinceCart = condition{Field: "last_purchase", Operator: "not_since_last_cart_add"}
+var (
+	notSinceCart = condition{Field: "last_purchase", Operator: "not_since_last_cart_add"}
+	neverBought  = condition{Field: "last_purchase", Operator: "never"}
+)
 
 func cartWithoutPurchase(g []string) []condition {
 	return []condition{within("last_cart_add", g[0], g[1]), notSinceCart}
@@ -221,22 +228,22 @@ func read(original string, cities []string) *brief {
 	b.used = make([]bool, len(b.words))
 
 	for _, p := range slices.Concat(cityPhrases(cities), conditionPhrases) {
-		b.use(p.pattern, func(groups []string) bool { return b.add(p.read(groups)) })
+		b.use(p.pattern, func(place int, groups []string) bool { return b.add(place, p.read(groups)) })
 	}
 	// A second group of people would need an "or" between conditions, which a rule can't express.
 	hasPeople := false
-	onlyOnce := func([]string) bool {
+	onlyOnce := func(int, []string) bool {
 		first := !hasPeople
 		hasPeople = true
 		return first
 	}
-	b.use(everyonePhrase, func(groups []string) bool {
+	b.use(everyonePhrase, func(place int, groups []string) bool {
 		b.everyone = true
-		return onlyOnce(groups)
+		return onlyOnce(place, groups)
 	})
 	b.use(peoplePhrase, onlyOnce)
 	for _, pattern := range messagePhrases {
-		b.use(pattern, func([]string) bool { return true })
+		b.use(pattern, func(int, []string) bool { return true })
 	}
 	slices.SortFunc(b.conditions, func(x, y condition) int {
 		return cmp.Or(
@@ -248,8 +255,8 @@ func read(original string, cities []string) *brief {
 }
 
 // use looks for the pattern in the words that aren't used yet. It marks the words of each match as used
-// if accept agrees.
-func (b *brief) use(pattern *regexp.Regexp, accept func(groups []string) bool) {
+// if accept agrees. The place is the number of the first word.
+func (b *brief) use(pattern *regexp.Regexp, accept func(place int, groups []string) bool) {
 	for first := 0; first < len(b.words); {
 		// Only words next to each other can form a phrase, so used ones separate the text.
 		last := first
@@ -282,26 +289,28 @@ func (b *brief) use(pattern *regexp.Regexp, accept func(groups []string) bool) {
 			}
 			groups = append(groups, text.String()[match[i]:match[i+1]])
 		}
-		accepted := accept(groups)
-		for i, start := range starts {
-			if start < match[0] || start >= match[1] {
-				continue
-			}
-			b.used[first+i] = accepted
-			last = first + i + 1
+		from, _ := slices.BinarySearch(starts, match[0])
+		to, _ := slices.BinarySearch(starts, match[1])
+		accepted := accept(first+from, groups)
+		for i := first + from; i < first+to; i++ {
+			b.used[i] = accepted
 		}
-		first = last
+		first += to
 	}
 }
 
 // add accepts the conditions if a rule can contain them, and if the brief hasn't said anything of the
-// same kind before. Two cities in different places would otherwise mean people who live in both.
-func (b *brief) add(conditions []condition) bool {
-	for _, c := range conditions {
-		if slices.ContainsFunc(b.conditions, func(other condition) bool {
-			return other.Field == c.Field && other.Operator == c.Operator
-		}) {
-			return false
+// same kind before. Two cities in different places would otherwise mean people who live in both. After
+// "not in Istanbul and", it isn't clear whether "in Ankara" is excluded too, so that isn't accepted.
+func (b *brief) add(place int, conditions []condition) bool {
+	for i, c := range conditions {
+		conditions[i].place = place
+		for _, other := range b.conditions {
+			sameKind := other.Field == c.Field && other.Operator == c.Operator
+			afterNotIn := c.Field == "city" && c.Operator == "in" && other.Operator == "not_in" && other.place < place
+			if sameKind || afterNotIn {
+				return false
+			}
 		}
 	}
 	data, err := json.Marshal(rule{conditions})

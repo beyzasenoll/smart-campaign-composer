@@ -9,7 +9,7 @@ Stack: Go backend, Vue.js frontend, Claude API.
 ## Status
 
 Milestone 01, `docs/specs/01-foundation.md`, is done. Milestone 02, `docs/specs/02-audience-rules.md`, is
-built but not reviewed yet. The Go code is in `backend/`: so far the API with `/healthz`, `/readyz` and
+built and reviewed, but not merged yet. The Go code is in `backend/`: so far the API with `/healthz`, `/readyz` and
 `POST /api/audience`, and the setup program that creates the tables and the fake customers. The page is in
 `frontend/`. It finds the audience for a brief with a mock model, and shows the system status.
 
