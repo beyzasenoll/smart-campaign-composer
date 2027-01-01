@@ -75,6 +75,7 @@ Approval
 - Approval covers the exact content and audience the marketer saw. Changing either one cancels
   the approval, and the campaign must be approved again. The backend enforces this, not only
   the UI.
+- A draft is outdated if the brief has changed since it was written. It can't be approved until it is updated.
 - The recipient list is saved at approval. The only change allowed without reapproval is skipping
   someone who withdrew consent for that channel. Never add anyone.
 - Content and audience are locked once sending starts.

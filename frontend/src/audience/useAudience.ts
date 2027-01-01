@@ -1,14 +1,19 @@
-import { onUnmounted, readonly, ref, shallowReadonly, shallowRef, watch, type Ref } from 'vue'
+import { computed, onUnmounted, readonly, ref, shallowReadonly, shallowRef, watch, type Ref } from 'vue'
 import { askAudience, type Answer, type Failure } from './askAudience'
 import type { Model } from './useModel'
 
 // Longer than the API takes at most, which is 30 seconds.
 const timeout = 35_000
 
-/** Asks for the audience of the brief. A result always belongs to the current brief, never to an older one. */
-export function useAudience(brief: Ref<string>) {
+/**
+ * Asks for the audience of the brief. When the brief changes, the result disappears. If it has to be kept, it is
+ * outdated until the brief is the same again.
+ */
+export function useAudience(brief: Ref<string>, keep: () => boolean) {
   const result = shallowRef<Answer | Failure>()
   const waiting = ref(false)
+  let askedBrief = ''
+  const outdated = computed(() => result.value !== undefined && brief.value !== askedBrief)
   let request: AbortController | undefined
 
   async function send(reader: Model) {
@@ -16,6 +21,7 @@ export function useAudience(brief: Ref<string>) {
     const controller = new AbortController()
     request = controller
     result.value = undefined
+    askedBrief = brief.value
     waiting.value = true
 
     const timer = setTimeout(() => controller.abort(), timeout)
@@ -34,8 +40,19 @@ export function useAudience(brief: Ref<string>) {
     waiting.value = false
   }
 
-  watch(brief, reset, { flush: 'sync' })
+  watch(
+    brief,
+    () => {
+      if (!result.value || !keep()) reset()
+    },
+    { flush: 'sync' },
+  )
   onUnmounted(reset)
 
-  return { result: shallowReadonly(result), waiting: readonly(waiting), send }
+  return {
+    result: shallowReadonly(result),
+    outdated,
+    waiting: readonly(waiting),
+    send,
+  }
 }

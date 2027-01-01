@@ -5,7 +5,13 @@ import DraftText from './DraftText.vue'
 import type { DraftError, Part, Problem } from './streamDrafts'
 import { useDrafts } from './useDrafts'
 
-const props = defineProps<{ brief: string; selection: unknown; model: Model | undefined }>()
+const props = defineProps<{
+  brief: string
+  selection: unknown
+  model: Model | undefined
+  /** The marketer has changed the brief since these messages were written. */
+  outdated?: boolean
+}>()
 const emit = defineEmits<{ modelChanged: [] }>()
 
 const { draft, state, check, error, edited, start, edit, checkAgain } = useDrafts()
@@ -31,12 +37,15 @@ const errors: Record<DraftError, string> = {
   disconnected: 'The connection to the application broke off. Check the system status below, then try again.',
 }
 
-// An older check says nothing about the texts as they are now.
-const ready = computed(() => state.value === 'checked' && check.value!.ready)
-const bad = computed(() => state.value === 'uncheckable' || state.value === 'failed' || (state.value === 'checked' && !ready.value))
+// An older check says nothing about the texts as they are now, and no check says anything about a new brief.
+const ready = computed(() => !props.outdated && state.value === 'checked' && check.value!.ready)
+const bad = computed(() => props.outdated || state.value === 'uncheckable' || state.value === 'failed' || (state.value === 'checked' && !ready.value))
 
 const started = computed(() => parts.some(({ part }) => draft.value[part] !== ''))
 const status = computed(() => {
+  if (props.outdated) {
+    return "Outdated: you have changed the brief since these messages were written. They can't be approved like this. Find the audience again to get new ones, or undo the change to the brief."
+  }
   switch (state.value) {
     case 'writing':
       return started.value
@@ -93,7 +102,7 @@ function writeAgain() {
   if (mayReplace()) write()
 }
 
-defineExpose({ mayReplace })
+defineExpose({ edited, mayReplace })
 
 onMounted(write)
 watch(error, (latest) => {
@@ -107,7 +116,7 @@ watch(error, (latest) => {
     <p role="status" :class="{ bad, good: ready }">{{ status }}</p>
 
     <!-- During a new check, the old result stays in gray. Otherwise the page would jump while typing. -->
-    <div :class="{ outdated: state !== 'checked' }">
+    <div :class="{ old: outdated || state !== 'checked' }">
       <ul v-if="check && !check.ready" class="problems">
         <li v-for="(problem, i) in check.problems" :key="i">{{ describe(problem) }}</li>
       </ul>
@@ -117,10 +126,11 @@ watch(error, (latest) => {
         characters.
       </p>
     </div>
-    <button v-if="state === 'uncheckable'" type="button" @click="checkAgain">Check again</button>
-    <button v-else-if="bad" type="button" :disabled="!model" @click="writeAgain">Write the messages again</button>
+    <!-- A model would read the old brief, so an outdated draft has no buttons. -->
+    <button v-if="!outdated && state === 'uncheckable'" type="button" @click="checkAgain">Check again</button>
+    <button v-else-if="!outdated && bad" type="button" :disabled="!model" @click="writeAgain">Write the messages again</button>
 
-    <div :class="{ 'outdated-previews': check && state !== 'checked' }">
+    <div :class="{ 'old-previews': outdated || (check && state !== 'checked') }">
       <template v-for="{ part, ...details } in parts" :key="part">
         <DraftText
           v-if="check || draft[part] !== ''"
@@ -153,8 +163,8 @@ watch(error, (latest) => {
   border-left: 3px solid var(--neutral);
 }
 
-.outdated,
-.outdated-previews :deep(.preview) {
+.old,
+.old-previews :deep(.preview) {
   opacity: 0.5;
 }
 </style>

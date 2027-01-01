@@ -134,7 +134,7 @@ Built in four steps, with a review after each.
   (verified: `TestWriteAsksForOneCorrection`, `TestWriteWithoutDraft`, `TestWriteTimeLimit`, `TestClaudeDraftFailures`,
   `TestClaudeDraftStopReasons`, `TestDraftsArriveAsEvents`, `TestDraftsRefused`, `CampaignDrafts.test.ts`)
 - [x] AC-25: When the marketer changes the brief or leaves the page, the drafts disappear, and the request to
-  Claude is stopped too.
+  Claude is stopped too. Drafts with edits stay when the brief changes, see AC-34.
   (verified: `AudienceFinder.test.ts`, `CampaignDrafts.test.ts`, `TestDraftsStopWhenTheMarketerLeaves`,
   `TestClaudeStopsWriting`, and in Docker with a browser)
 - [x] AC-26: The mock writes a Turkish draft for the Turkish briefs it understands, and an English one
@@ -154,6 +154,11 @@ Built in four steps, with a review after each.
 - [x] AC-29: The page shows each text as a real recipient would get it, with the variables filled in. It
   uses the recipient with the longest result, because that is where limits matter.
   (verified: `TestCheckDraftPreview`, `CampaignDrafts.test.ts`, and in the browser with the mock)
+
+- [x] AC-34: Drafts that the marketer has edited stay when the brief changes, but are marked as outdated. They
+  are never shown as ready, whatever a check says. They are up to date again when the brief is the same as
+  before, or when a new audience and new drafts replace them, which the page asks about first.
+  (verified: `AudienceFinder.test.ts`, and in Docker with a browser)
 - [x] AC-35: The API refuses requests that another website sends through the marketer's browser. Otherwise it
   could send briefs to Claude, and the marketer would pay.
   (verified: `TestOtherWebsitesCanSendNothing`, and in Docker with a browser)
@@ -234,6 +239,7 @@ Comparing Sonnet with Opus and Haiku is a separate run. It happens only if the u
 | A customer's name contains `{{city}}` | AC-17 |
 | `{{ first_name }}`, `{{First_Name}}` or `{first_name}` | AC-18 (an error that names it) |
 | An edit arrives while an older one is still being checked | AC-28 |
+| The brief changes after the marketer has edited the texts | AC-34 |
 | The page sends a changed audience rule | Checked again like a model's answer, see D-19 |
 | Sending a brief again after editing, or "Write the messages again" | The page asks first. Only after a yes do the new drafts replace the edits (`CampaignDrafts.test.ts`, `AudienceFinder.test.ts`) |
 

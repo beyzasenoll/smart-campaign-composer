@@ -105,6 +105,12 @@ The requirements limit only the subject.
 - **Agreed:** plain text of at most 5,000 characters, before the variables are filled in. That is far
   more than a campaign email needs, and stops a huge text from being checked for thousands of people.
 
+### A-20: What happens to edited texts when the brief changes? (Confirmed)
+They were written for another brief, and perhaps for other people. But only the marketer could write them again.
+- **Agreed:** they stay and are marked as outdated. An outdated draft can't be approved until it is updated:
+  the brief is the same again, or new drafts replace it. Until approval exists, it is never "ready".
+- Texts without edits still disappear, because the model can write them again.
+
 ## Delivery
 
 ### A-9: Do retries count toward 100 messages per second? (Confirmed)

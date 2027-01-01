@@ -11,7 +11,9 @@ const maxCharacters = 2000
 
 const brief = ref('')
 const { model, refresh } = useModel()
-const { result, waiting, send } = useAudience(brief)
+// Nobody but the marketer can write edited texts again, so they stay when the brief changes.
+const drafts = useTemplateRef('drafts')
+const { result, outdated, waiting, send } = useAudience(brief, () => drafts.value?.edited ?? false)
 
 // Counts "🙂" as one character, like the API. brief.length would say two.
 const characters = computed(() => [...brief.value].length)
@@ -26,8 +28,6 @@ const selection = computed(() => {
 const whyNoDrafts = computed(() =>
   result.value && 'audience' in result.value ? 'nobody can be reached' : 'there is no audience',
 )
-
-const drafts = useTemplateRef('drafts')
 
 // A new audience also gets new messages.
 function submit() {
@@ -73,19 +73,20 @@ watch(result, (latest) => {
 
     <div aria-live="polite">
       <p v-if="waiting">Finding the audience…</p>
-      <template v-else-if="result">
+      <template v-else-if="result && !outdated">
         <AudienceResult :result="result" />
         <p v-if="!selection">No messages are written, because {{ whyNoDrafts }}.</p>
       </template>
     </div>
 
-    <!-- It disappears with the audience, and stops its request then. -->
+    <!-- It disappears with the audience, and stops its request then. Both stay if texts have been edited. -->
     <CampaignDrafts
       v-if="selection"
       ref="drafts"
       :brief="brief"
       :selection="selection"
       :model="model"
+      :outdated="outdated"
       @model-changed="refresh"
     />
   </section>

@@ -16,13 +16,14 @@ const noNumbers = { matching: 0, reachable: 0, bySms: 0, byEmail: 0 }
 const fetchMock = vi.fn()
 const modelMock = vi.fn()
 const draftsMock = vi.fn()
+const checkMock = vi.fn()
 let page: VueWrapper
 
 beforeEach(async () => {
   fetchMock.mockReset()
   modelMock.mockReset().mockImplementation(() => answer(200, { provider: 'mock' }))
   draftsMock.mockReset().mockImplementation(noAnswer)
-  const mocks: Record<string, typeof fetchMock> = { '/api/model': modelMock, '/api/drafts': draftsMock }
+  const mocks: Record<string, typeof fetchMock> = { '/api/model': modelMock, '/api/drafts': draftsMock, '/api/drafts/check': checkMock }
   vi.stubGlobal('fetch', (url: string, options: RequestInit) => (mocks[url] ?? fetchMock)(url, options))
   await open()
 })
@@ -347,6 +348,75 @@ describe('the drafts', () => {
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(fetchMock).toHaveBeenCalledTimes(agrees ? 2 : 1)
     expect(page.find<HTMLTextAreaElement>('.drafts textarea').element.value).toBe(agrees ? 'a' : 'mine')
+  })
+
+  describe('with edits, when the brief changes', () => {
+    const draft = { sms: 'a', subject: 'b', body: 'c' }
+    const check = { ready: true, problems: [], preview: draft }
+    const confirm = vi.fn()
+    const status = () => page.find('.drafts [role=status]').text()
+    const sms = () => page.find<HTMLTextAreaElement>('.drafts textarea').element.value
+
+    beforeEach(async () => {
+      vi.useFakeTimers()
+      vi.stubGlobal('confirm', confirm.mockReset())
+      checkMock.mockReset().mockImplementation(() => answer(200, check))
+      draftsMock.mockImplementation(() =>
+        Promise.resolve(new Response(`event: finished\ndata: ${JSON.stringify({ draft, check })}\n\n`)),
+      )
+      fetchMock.mockImplementation(() => answer(200, rule))
+      await send('first')
+      await page.find('.drafts textarea').setValue('mine')
+      await vi.advanceTimersByTimeAsync(400)
+      expect(status()).toContain('Ready')
+      await page.find('textarea').setValue('second')
+    })
+
+    test('stay, but are outdated and not ready', () => {
+      expect(sms()).toBe('mine')
+      expect(status()).toContain('Outdated')
+      expect(status()).toContain("can't be approved")
+      expect(page.find('.drafts').text()).not.toContain('Ready')
+      expect(page.find('.drafts .good').exists()).toBe(false)
+      expect(page.findAll('.conditions li')).toHaveLength(0) // the audience was for the old brief
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(draftsMock).toHaveBeenCalledTimes(1)
+    })
+
+    test('are up to date again with the old brief, without asking a model', async () => {
+      await page.find('textarea').setValue('first')
+      expect(sms()).toBe('mine')
+      expect(status()).toContain('Ready')
+      expect(shownNumbers()['People who match']).toBe('1,496')
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(draftsMock).toHaveBeenCalledTimes(1)
+    })
+
+    test('can still be edited, and stay outdated after the check', async () => {
+      await page.find('.drafts textarea').setValue('mine too')
+      await vi.advanceTimersByTimeAsync(400)
+      expect(JSON.parse(checkMock.mock.calls[1]![1].body).brief).toBe('first')
+      expect(status()).toContain('Outdated')
+      expect(page.find('.drafts').findAll('button')).toHaveLength(0)
+    })
+
+    test('are replaced with a new audience if the marketer agrees', async () => {
+      confirm.mockReturnValue(true)
+      await page.find('form').trigger('submit')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(JSON.parse(draftsMock.mock.calls[1]![1].body).brief).toBe('second')
+      expect(sms()).toBe('a')
+      expect(status()).toContain('Ready')
+    })
+
+    test('stay outdated if not', async () => {
+      confirm.mockReturnValue(false)
+      await page.find('form').trigger('submit')
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(sms()).toBe('mine')
+      expect(status()).toContain('Outdated')
+    })
   })
 
   test('show the new model when it has changed, and keep the audience', async () => {
