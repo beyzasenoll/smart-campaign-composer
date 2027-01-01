@@ -55,12 +55,13 @@ Listed in the order we plan to build them.
 - [x] AC-4: With several conditions, only people who meet all of them are found.
   (verified: `TestCountNeedsEveryCondition`, `TestCountKeepsValuesApart`,
   `TestCountConditionsThatExcludeEachOther`)
-- [ ] AC-5: The audience has four numbers: people who match the rule, and of those, people reachable on
+- [x] AC-5: The audience has four numbers: people who match the rule, and of those, people reachable on
   at least one channel, by SMS, and by email. A person is reachable on a channel if they agreed to it
   and have the contact detail for it. Someone reachable on both counts once as reachable.
-- [ ] AC-6: On the fake data, the rule for the example brief in `docs/requirements.md` gives the same
+  (verified: `TestCountReachablePeople`)
+- [x] AC-6: On the fake data, the rule for the example brief in `docs/requirements.md` gives the same
   four numbers as a separate calculation in Go. Each other meaning of "without buying" gives a
-  different number of matching people.
+  different number of matching people. (verified: `TestCountExampleBriefOnFakeData`)
 
 **Working with the model's answer**
 - [ ] AC-7: The model's answer is exactly one of these: a rule, "everyone", the parts of the brief we

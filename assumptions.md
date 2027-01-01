@@ -31,7 +31,8 @@ Approval must come from a person, but the requirements don't mention login or ro
 
 ### A-5: What does "without buying" mean? (Confirmed)
 It could mean never, not in the last 30 days, or not since adding to the cart. On the fake data, the
-example brief matches 169, 411 or 496 people, depending on the meaning.
+example brief matches about 170, 410 or 500 people, depending on the meaning. The exact number changes
+a little during the day, because the 30 days end at the current time.
 - **Agreed:** no purchase since the most recent cart addition. The page says so in words. A brief that
   clearly asks for one of the other meanings gets that one.
 

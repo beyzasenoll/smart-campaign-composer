@@ -27,6 +27,13 @@ type person struct {
 	city   string // Istanbul if empty
 	signup string // a year ago if empty
 	events []event
+	sms    channel
+	email  channel
+}
+
+type channel struct {
+	agreed  bool
+	contact string // missing if empty
 }
 
 type event struct {
@@ -286,6 +293,46 @@ func TestCountNeverRunsValuesAsSQL(t *testing.T) {
 	}
 }
 
+func TestCountReachablePeople(t *testing.T) {
+	t.Parallel()
+
+	conn := testdb.ConnectWithTables(t)
+	states := func(contact string) map[string]channel {
+		return map[string]channel{
+			"agreed":                    {agreed: true, contact: contact},
+			"agreed, contact missing":   {agreed: true},
+			"declined":                  {contact: contact},
+			"declined, contact missing": {},
+		}
+	}
+	var everyone []person
+	for smsState, sms := range states("+900000000001") {
+		for emailState, email := range states("test@example.com") {
+			p := person{sms: sms, email: email}
+			everyone = append(everyone, p)
+
+			want := segment.Audience{Matching: 1}
+			if smsState == "agreed" {
+				want.Reachable, want.BySMS = 1, 1
+			}
+			if emailState == "agreed" {
+				want.Reachable, want.ByEmail = 1, 1
+			}
+			if got := countAudience(t, conn, rule(inIstanbul), knownCities, now, p); got != want {
+				t.Errorf("SMS %s, email %s: audience = %+v, want %+v", smsState, emailState, got, want)
+			}
+		}
+	}
+
+	// Reachable people who don't match the rule must not count.
+	reachable := channel{agreed: true, contact: "contact"}
+	everyone = append(everyone, person{city: "Izmir", sms: reachable, email: reachable})
+	want := segment.Audience{Matching: 16, Reachable: 7, BySMS: 4, ByEmail: 4}
+	if got := countAudience(t, conn, rule(inIstanbul), knownCities, now, everyone...); got != want {
+		t.Errorf("all together: audience = %+v, want %+v", got, want)
+	}
+}
+
 // Without conditions, a query would find everyone.
 func TestCountRefusesEmptyRule(t *testing.T) {
 	t.Parallel()
@@ -319,6 +366,11 @@ func countPeople(t *testing.T, conn *pgx.Conn, json string, at time.Time, people
 
 func countPeopleIn(t *testing.T, conn *pgx.Conn, json string, cities []string, at time.Time, people ...person) int {
 	t.Helper()
+	return countAudience(t, conn, json, cities, at, people...).Matching
+}
+
+func countAudience(t *testing.T, conn *pgx.Conn, json string, cities []string, at time.Time, people ...person) segment.Audience {
+	t.Helper()
 
 	r, err := segment.Parse([]byte(json), cities)
 	if err != nil {
@@ -334,7 +386,7 @@ func countPeopleIn(t *testing.T, conn *pgx.Conn, json string, cities []string, a
 	if err != nil {
 		t.Fatalf("Count(%s): %v", json, err)
 	}
-	return audience.Matching
+	return audience
 }
 
 type execer interface {
@@ -352,8 +404,9 @@ func addPeople(t *testing.T, db execer, people ...person) {
 			p.signup = "2025-03-15"
 		}
 		if _, err := db.Exec(t.Context(), `
-			INSERT INTO users (id, first_name, last_name, city, signup_date, sms_consent, email_consent)
-			VALUES ($1, 'Test', 'Person', $2, $3::text::date, true, true)`, i+1, p.city, p.signup); err != nil {
+			INSERT INTO users (id, first_name, last_name, city, signup_date, sms_consent, phone, email_consent, email)
+			VALUES ($1, 'Test', 'Person', $2, $3::text::date, $4, NULLIF($5, ''), $6, NULLIF($7, ''))`,
+			i+1, p.city, p.signup, p.sms.agreed, p.sms.contact, p.email.agreed, p.email.contact); err != nil {
 			t.Fatalf("add person %d: %v", i+1, err)
 		}
 		for _, e := range p.events {

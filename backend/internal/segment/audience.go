@@ -11,9 +11,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Audience says how many people a rule finds.
+// Audience says how many people a rule finds, and how many of them we can reach. Someone is reachable
+// on a channel if they agreed to it and we have their phone number or email address.
 type Audience struct {
-	Matching int
+	Matching  int
+	Reachable int // on at least one channel
+	BySMS     int
+	ByEmail   int
 }
 
 // Database is a connection, a pool or a transaction.
@@ -28,8 +32,19 @@ func Count(ctx context.Context, db Database, rule Rule, now time.Time) (Audience
 		return Audience{}, errors.New("count audience: the rule is empty")
 	}
 	where, args := buildWhere(rule, now)
+	sql := `
+		SELECT count(*),
+		       count(*) FILTER (WHERE sms OR email),
+		       count(*) FILTER (WHERE sms),
+		       count(*) FILTER (WHERE email)
+		FROM (
+			SELECT u.sms_consent AND u.phone IS NOT NULL AS sms,
+			       u.email_consent AND u.email IS NOT NULL AS email
+			FROM users u
+			WHERE ` + where + `
+		) AS matching`
 	var a Audience
-	if err := db.QueryRow(ctx, "SELECT count(*) FROM users u WHERE "+where, args...).Scan(&a.Matching); err != nil {
+	if err := db.QueryRow(ctx, sql, args...).Scan(&a.Matching, &a.Reachable, &a.BySMS, &a.ByEmail); err != nil {
 		return Audience{}, fmt.Errorf("count audience: %w", err)
 	}
 	return a, nil
