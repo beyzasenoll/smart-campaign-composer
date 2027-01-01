@@ -109,42 +109,140 @@ function notUsed(cities: string[]) {
 
 <style scoped>
 .result {
-  padding: 0.25rem 1rem;
+  padding: 1.5rem;
   border: 1px solid var(--border);
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
   overflow-wrap: anywhere;
 }
 
+.result:has(> .bad) {
+  border-color: var(--bad);
+  background: var(--bad-tint);
+  box-shadow: none;
+}
+
+.result > :first-child {
+  margin-top: 0;
+}
+
+.result > :last-child {
+  margin-bottom: 0;
+}
+
 h3 {
-  font-size: 1rem;
+  margin: 0 0 0.75rem;
 }
 
 .bad {
   color: var(--bad);
 }
 
+ul {
+  padding-left: 1.25rem;
+}
+
+li + li {
+  margin-top: 0.25rem;
+}
+
+.conditions,
+.parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.conditions li,
+.parts li {
+  margin: 0;
+  padding: 0.3125rem 0.875rem;
+  border-radius: 1.125rem;
+  background: var(--sand);
+  font-size: 0.9375rem;
+}
+
+.parts li {
+  background: var(--notice-tint);
+  color: var(--notice);
+}
+
 dl {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 1rem;
+  grid-template-columns: 1.25fr 1.25fr 1fr 1fr;
+  gap: 0.75rem;
+  margin: 1.25rem 0;
+}
+
+dl > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 1rem 1.125rem;
+  border-radius: var(--radius-small);
+  background: var(--page);
 }
 
 dt,
 .hint {
   color: var(--neutral);
+  font-size: 0.875rem;
 }
 
 dd {
   margin: 0;
-  font-weight: 600;
-}
-
-.other-cities {
-  font-weight: 600;
+  font-size: 1.5rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
 }
 
 .main dd {
-  font-size: 1.75rem;
-  line-height: 1.2;
+  font-size: 2.25rem;
+  font-weight: 700;
+}
+
+/* "Can be reached": only these people can get a message. */
+.main + .main {
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.main + .main dt {
+  color: var(--sand);
+}
+
+.other-cities {
+  padding: 0.625rem 0.875rem;
+  border-radius: var(--radius-small);
+  background: var(--notice-tint);
+  color: var(--notice);
+  font-weight: 600;
+}
+
+@media (max-width: 48rem) {
+  dl {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 40rem) {
+  .result {
+    padding: 1rem;
+  }
+
+  dl > div {
+    padding: 0.875rem;
+  }
+
+  .main dd {
+    font-size: 1.75rem;
+  }
 }
 </style>

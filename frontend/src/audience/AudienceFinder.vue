@@ -83,7 +83,7 @@ watch(result, (latest) => {
     </form>
 
     <div aria-live="polite">
-      <p v-if="waiting">Finding the audience…</p>
+      <p v-if="waiting" class="waiting">Finding the audience…</p>
       <template v-else-if="result && !outdated">
         <AudienceResult :result="result" />
         <p v-if="!selection">No messages are written, because {{ whyNoDrafts }}.</p>
@@ -106,31 +106,68 @@ watch(result, (latest) => {
 
 <style scoped>
 .model-note {
-  padding: 0.5rem 0.75rem;
-  border-left: 3px solid var(--neutral);
+  max-width: 48rem;
+  margin: -0.5rem 0 1.25rem;
   color: var(--neutral);
 }
 
 form {
   display: grid;
-  gap: 0.5rem;
+  gap: 0.75rem;
   margin-bottom: 1rem;
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
 }
 
 label {
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.75rem 1rem;
   color: var(--neutral);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.actions button {
+  font-size: 1rem;
 }
 
 .bad {
   color: var(--bad);
   font-weight: 600;
+}
+
+.waiting {
+  margin: 0;
+  padding: 1.25rem 1.5rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  color: var(--neutral);
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes breathe {
+  50% {
+    border-color: var(--accent);
+  }
+}
+
+@media (max-width: 40rem) {
+  form {
+    padding: 1rem;
+  }
+
+  .actions button {
+    width: 100%;
+  }
 }
 </style>

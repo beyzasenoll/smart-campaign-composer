@@ -1,14 +1,44 @@
+/* The colors of Insider One: coral, aubergine and sand. */
 :root {
-  --text: #1c1e21;
-  --border: #d5d9de;
-  --good: #1a7f37;
-  --bad: #c0262d;
-  --neutral: #5c6570;
+  --accent: #f4482b;
+  --accent-strong: #d63a1e; /* White text is hard to read on --accent, so buttons are a little darker. */
+  --accent-stronger: #b52f16;
+  --accent-tint: #feefeb;
+  --ink: #261a28;
+  --sand: #efebe4;
+
+  --page: #f8f6f2;
+  --surface: #ffffff;
+  --text: var(--ink);
+  --neutral: #685d6a;
+  --border: #e4ded6;
+  --border-strong: #958b97;
+
+  /* Further from orange than usual, so that a problem doesn't look like the accent. */
+  --bad: #b0102f;
+  --bad-tint: #fdecf0;
+  --good: #14692f;
+  --good-tint: #e7f5eb;
+  --notice: #735000;
+  --notice-tint: #fdf5d6;
+
+  --radius: 1rem;
+  --radius-small: 0.625rem;
+  --shadow: 0 1px 2px rgb(38 26 40 / 5%), 0 6px 20px rgb(38 26 40 / 5%);
 
   color: var(--text);
-  background: #ffffff;
+  background: var(--page);
+  color-scheme: light;
   font-family: system-ui, sans-serif;
+  font-size: 1rem;
   line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 body {
@@ -16,51 +46,122 @@ body {
 }
 
 main {
-  max-width: 40rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3rem;
+  max-width: 66rem;
   margin: 0 auto;
-  padding: 2rem 1rem;
+  padding: 2.5rem 1.5rem 4rem;
 }
 
-h1 {
-  font-size: 1.5rem;
+h1,
+h2,
+h3 {
+  line-height: 1.25;
+  text-wrap: balance;
 }
 
 h2 {
-  font-size: 1.125rem;
+  margin: 0 0 1rem;
+  font-size: 1.375rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+h3 {
+  font-size: 1.0625rem;
+  font-weight: 650;
 }
 
 textarea {
-  box-sizing: border-box;
+  display: block;
   width: 100%;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+  color: inherit;
   font: inherit;
   resize: vertical;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
 }
 
-button {
-  padding: 0.5rem 1rem;
-  border: 0;
-  border-radius: 0.5rem;
-  background: var(--text);
-  color: #ffffff;
-  font: inherit;
-  cursor: pointer;
+textarea::placeholder {
+  color: var(--neutral);
+  opacity: 1;
 }
 
-button.secondary {
-  border: 1px solid var(--border);
-  background: #ffffff;
-  color: var(--text);
+textarea:focus {
+  border-color: var(--accent);
+  outline: 2px solid transparent; /* visible in high contrast mode, which has no shadows */
+  box-shadow: 0 0 0 3px rgb(244 72 43 / 20%);
 }
 
 textarea:read-only {
-  background: #f4f5f7;
+  border-color: var(--border);
+  background: var(--page);
   color: var(--neutral);
 }
 
+button {
+  min-height: 2.75rem;
+  padding: 0.5rem 1.25rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-small);
+  background: var(--accent-strong);
+  color: #ffffff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+
+button:hover:enabled {
+  background: var(--accent-stronger);
+}
+
+button.secondary {
+  border-color: var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+
+button.secondary:hover:enabled {
+  border-color: var(--ink);
+  background: var(--page);
+}
+
+button:focus-visible,
+summary:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+
 button:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
+}
+
+@media (max-width: 40rem) {
+  main {
+    gap: 2.25rem;
+    padding: 1.5rem 1rem 3rem;
+  }
+
+  h2 {
+    font-size: 1.25rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

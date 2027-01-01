@@ -36,11 +36,25 @@ const notice = computed(() => {
 </template>
 
 <style scoped>
-.campaigns {
-  margin-top: 2rem;
+.campaigns > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
 }
 
-.bad {
+.campaigns > p {
+  margin: 0 0 1rem;
+  color: var(--neutral);
+}
+
+.campaigns > p:empty {
+  margin: 0;
+}
+
+.campaigns > .bad {
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-small);
+  background: var(--bad-tint);
   color: var(--bad);
 }
 

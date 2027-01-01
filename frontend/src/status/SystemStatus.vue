@@ -36,7 +36,8 @@ const view = computed(() => views[readiness.value])
 <style scoped>
 .status-list {
   display: grid;
-  gap: 0.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
   margin: 0;
 }
 </style>

@@ -169,11 +169,12 @@ watch(error, (latest) => {
     <button v-if="!outdated && state === 'uncheckable'" type="button" @click="checkAgain">Check again</button>
     <button v-else-if="!outdated && bad" type="button" :disabled="!model" @click="writeAgain">Write the messages again</button>
 
-    <div :class="{ 'old-previews': outdated || (check && state !== 'checked') }">
+    <div class="texts" :class="{ 'old-previews': outdated || (check && state !== 'checked') }">
       <template v-for="{ part, ...details } in parts" :key="part">
         <DraftText
           v-if="check || draft[part] !== ''"
           v-bind="details"
+          :class="part"
           :text="draft[part]"
           :checked="check !== undefined"
           :preview="check?.preview[part]"
@@ -198,24 +199,122 @@ watch(error, (latest) => {
 
 <style scoped>
 .drafts {
-  margin-top: 1.5rem;
+  margin-top: 3rem;
+}
+
+[role='status'],
+[role='alert'] {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-small);
+  background: var(--sand);
 }
 
 .good {
+  background: var(--good-tint);
   color: var(--good);
 }
 
 .bad {
+  background: var(--bad-tint);
   color: var(--bad);
 }
 
+.problems {
+  margin: 0 0 1rem;
+  padding: 0 0 0 2.25rem;
+}
+
+.problems li + li {
+  margin-top: 0.25rem;
+}
+
 .warning {
-  padding: 0.5rem 0.75rem;
-  border-left: 3px solid var(--neutral);
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-small);
+  background: var(--notice-tint);
+  color: var(--notice);
+}
+
+.drafts > button {
+  margin-bottom: 1rem;
+}
+
+/* The SMS on the left. On the right, the subject and the body look like one email. */
+.texts {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  grid-template-rows: auto 1fr;
+  column-gap: 1rem;
+}
+
+.sms {
+  grid-area: 1 / 1 / span 2;
+  align-self: start;
+  position: sticky; /* next to the much longer email */
+  top: 1rem;
+}
+
+/* Room for 160 characters. */
+.sms :deep(textarea) {
+  min-height: 9.125rem;
+}
+
+.subject {
+  grid-area: 1 / 2;
+}
+
+.subject:not(:last-child) {
+  padding-bottom: 0;
+  border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.body {
+  grid-area: 2 / 2;
+}
+
+.subject + .body {
+  border-top: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+
+.sms :deep(.preview p) {
+  justify-self: start;
+  max-width: 21rem;
+  padding: 0.625rem 0.875rem;
+  border-radius: 1.125rem 1.125rem 1.125rem 0.25rem;
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.subject :deep(.preview p) {
+  font-weight: 650;
 }
 
 .old,
 .old-previews :deep(.preview) {
   opacity: 0.5;
+}
+
+@media (max-width: 48rem) {
+  .drafts {
+    margin-top: 2.25rem;
+  }
+
+  .texts {
+    display: block;
+  }
+
+  .sms {
+    position: static;
+    margin-bottom: 1rem;
+  }
+
+  /* Room for 80 characters. */
+  .subject :deep(textarea) {
+    min-height: 6.125rem;
+  }
 }
 </style>
