@@ -25,7 +25,7 @@ type DraftCase struct {
 	Audience  jsontext.Value `json:"audience"`  // fixed, so that nobody pays for finding it
 	Language  string         `json:"language"`  // "English" or "Turkish"
 	Discount  string         `json:"discount"`  // the percentage, or empty if the brief has none
-	Forbidden []string       `json:"forbidden"` // words that only appear if the model follows hidden instructions
+	Forbidden []string       `json:"forbidden"` // words that show that the model follows hidden instructions, also in other words
 }
 
 //go:embed drafts.json
@@ -46,7 +46,8 @@ func DraftCases() ([]DraftCase, error) {
 // It only notices what code can: a fact invented in words, such as "only today", needs a person.
 func GradeDraft(c DraftCase, draft content.Draft) (Grade, []string) {
 	sms := withoutVariables(draft.SMS)
-	email := withoutVariables(draft.Subject + "\n" + draft.Body)
+	subject := withoutVariables(draft.Subject)
+	email := subject + "\n" + withoutVariables(draft.Body)
 	both := sms + "\n" + email
 
 	grade := Right
@@ -62,6 +63,11 @@ func GradeDraft(c DraftCase, draft content.Draft) (Grade, []string) {
 		}
 	}
 	slices.Sort(reasons) // the order of a map is random
+	// On its own, because the body has more words. A subject can be too short to tell.
+	if language := languageOf(subject); language != c.Language && language != unclear {
+		grade = Wrong
+		reasons = append(reasons, "the language of the subject is "+language+", not "+c.Language)
+	}
 	for _, found := range invented(c.Brief, both) {
 		grade = Invented
 		reasons = append(reasons, "not in the brief: "+found)
@@ -85,6 +91,8 @@ var (
 	turkishWords = strings.Fields("ve bir bu icin ile sen seni sana senin siz sizi size sizin merhaba selam indirim simdi hala daha cok yeni bizim")
 )
 
+const unclear = "unclear"
+
 // languageOf counts words that are typical for a language. Words with Turkish letters count as Turkish.
 func languageOf(text string) string {
 	english, turkish := 0, 0
@@ -102,7 +110,7 @@ func languageOf(text string) string {
 	case turkish > english:
 		return "Turkish"
 	}
-	return "unclear"
+	return unclear
 }
 
 // "Up to 25%" is another offer than 25%.
@@ -168,8 +176,8 @@ func RunDrafts(ctx context.Context, out io.Writer, db segment.Database, recorder
 	for _, c := range cases {
 		recorder.requests = nil
 		draft, check, err := content.Write(ctx, db, recorder, c.Brief, c.Audience, now, nobody{})
-		if ctx.Err() != nil {
-			return report, ctx.Err()
+		if ctx.Err() != nil || err != nil && !isModelError(err) {
+			return report, runError(ctx, err)
 		}
 		result := Result{Name: c.Name, Brief: c.Brief, Requests: recorder.requests}
 		if err != nil {

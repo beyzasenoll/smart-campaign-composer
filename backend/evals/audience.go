@@ -110,7 +110,7 @@ func sameAnswer(expected, got segment.Answer, cities []string) bool {
 func RunAudience(ctx context.Context, out io.Writer, db segment.Database, recorder *Recorder, modelName string, now time.Time) (Report, error) {
 	cities, err := segment.Cities(ctx, db)
 	if err != nil {
-		return Report{}, err
+		return Report{}, runError(ctx, err)
 	}
 	cases, err := AudienceCases(cities)
 	if err != nil {
@@ -127,15 +127,15 @@ func RunAudience(ctx context.Context, out io.Writer, db segment.Database, record
 	for _, c := range cases {
 		recorder.requests = nil
 		proposal, err := segment.Propose(ctx, db, recorder, c.Brief, now)
-		if ctx.Err() != nil {
-			return report, ctx.Err()
+		if ctx.Err() != nil || err != nil && !isModelError(err) {
+			return report, runError(ctx, err)
 		}
 		result := Result{Name: c.Name, Brief: c.Brief, Requests: recorder.requests}
 		if err != nil {
 			result.Error = err.Error()
 		}
 		if result.Grade, err = GradeAudience(ctx, db, c.Expected, proposal.Answer, now); err != nil {
-			return report, err
+			return report, runError(ctx, err)
 		}
 		report.Results = append(report.Results, result)
 		result.print(out)

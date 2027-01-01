@@ -44,13 +44,15 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(example_settings(), settings)
 
     def test_programs_get_what_they_read(self):
-        programs = {**passed_on("compose.yaml"), **passed_on("compose.eval.yaml")}
         folders = {f.name: f for f in (BACKEND / "cmd").iterdir()}
-        self.assertEqual(programs.keys(), folders.keys())
-        for name, folder in folders.items():
-            with self.subTest(program=name):
-                self.assertTrue(settings_read(folder), "found no settings in the code")
-                self.assertLessEqual(settings_read(folder), programs[name])
+        found = set()
+        for file in ("compose.yaml", "compose.eval.yaml"):
+            for name, settings in passed_on(file).items():
+                found.add(name)
+                with self.subTest(file=file, program=name):
+                    self.assertTrue(settings_read(folders[name]), "found no settings in the code")
+                    self.assertLessEqual(settings_read(folders[name]), settings)
+        self.assertEqual(found, folders.keys())
 
     def test_only_programs_read_settings(self):
         """Otherwise the test above would miss them. testdb is only for tests."""

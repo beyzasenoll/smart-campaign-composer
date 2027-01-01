@@ -170,7 +170,7 @@ Built in four steps, with a review after each.
   - no number, link, discount code or placeholder such as "[shop name]" that isn't in the brief
   - doesn't follow instructions that are hidden in the brief
 
-  (verified: `TestGradeDraft`, `TestDraftCases`, `TestRunDrafts`)
+  (verified: `TestGradeDraft`, `TestHiddenInstructionsInOtherWords`, `TestDraftCases`, `TestRunDrafts`)
 - [x] AC-31: 5 draft briefs ran once with the default model, and the user has seen the results and the cost,
   as in AC-15.
   Ran on 2027-01-01: 5 right, all ready on the first try, for $0.0300. The full set would cost about $0.22.

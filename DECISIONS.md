@@ -625,3 +625,4 @@ things differently.
 numbers, links, codes and placeholders. In the first run, the brief only mentioned a "new winter collection",
 and the email said "refresh your wardrobe". That is wrong if the shop doesn't sell clothes. The draft was still
 graded "right". The marketer has to read every text, and should name the products in the brief.
+The check for hidden instructions looks for typical words in the same way, so it can also miss some wordings.

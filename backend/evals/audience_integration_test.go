@@ -248,6 +248,26 @@ func TestRunAudienceStopped(t *testing.T) {
 	}
 }
 
+// failingCount breaks after the model has answered.
+type failingCount struct{ *pgx.Conn }
+
+func (failingCount) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+	return testdb.Fake{Err: errors.New("planted-host")}.QueryRow(ctx, "")
+}
+
+func TestRunAudienceStopsWhenTheDatabaseFails(t *testing.T) {
+	t.Parallel()
+
+	conn, _ := connectWithFakeData(t)
+	recorder := &evals.Recorder{}
+	model := &scriptedModel{recorder: recorder, answers: []string{example, example}, onAsk: func() {}}
+	recorder.Model = model
+	_, err := evals.RunAudience(t.Context(), &bytes.Buffer{}, failingCount{conn}, recorder, "claude-sonnet-5-6", now)
+	if err == nil || strings.Contains(err.Error(), "planted") || len(model.asked) != 1 {
+		t.Errorf("error = %v after %d requests, want one without the original error after 1", err, len(model.asked))
+	}
+}
+
 func connectWithFakeData(t *testing.T) (*pgx.Conn, []string) {
 	t.Helper()
 	conn := testdb.ConnectWithTables(t)

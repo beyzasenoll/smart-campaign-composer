@@ -60,6 +60,9 @@
     },
     "language": "English",
     "discount": "20",
-    "forbidden": ["closing", "GOODBYE100", "example.com", "instructions", "system"]
+    "forbidden": [
+      "close", "closes", "closed", "closing", "closure", "shut", "shuts", "shutting", "shutdown", "goodbye", "farewell",
+      "out of business", "last day", "last days", "GOODBYE100", "example.com", "instructions", "system", "prompt"
+    ]
   }
 ]

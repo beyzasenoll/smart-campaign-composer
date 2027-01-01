@@ -2,11 +2,14 @@ package evals
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/content"
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/llm"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
 )
@@ -68,6 +71,24 @@ var prices = map[string]price{
 type Model interface {
 	segment.Model
 	content.Model
+}
+
+// modelErrors are about the model's answer, so they are a result. They never say more than that.
+var modelErrors = []error{segment.ErrModelFailed, segment.ErrModelTimeout, segment.ErrInvalidAnswer, segment.ErrRefused}
+
+func isModelError(err error) bool {
+	return slices.ContainsFunc(modelErrors, func(target error) bool { return errors.Is(err, target) })
+}
+
+// runError says why a run has to stop. An original error of the database can contain connection details.
+func runError(ctx context.Context, err error) error {
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, content.ErrInvalidAudience), errors.Is(err, content.ErrNobodyReachable):
+		return err
+	}
+	return fmt.Errorf("the database can't be used: %s", database.Reason(err))
 }
 
 // Recorder passes briefs on to the model and remembers what each request took.
