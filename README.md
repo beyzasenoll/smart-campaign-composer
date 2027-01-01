@@ -20,19 +20,21 @@ docker compose up --build
 Open http://localhost:3000. The first start also creates the tables and 5,000 customers. After
 `docker compose down -v`, the next start creates them again, with new shopping dates.
 
-| To | Use |
-|---|---|
-| Stop, and keep the data | `docker compose down` |
-| Stop, and delete all data, including your campaigns | `docker compose down -v` |
+| To                                                     | Use                                      |
+| ------------------------------------------------------ | ---------------------------------------- |
+| Stop, and keep the data                                | `docker compose down`                    |
+| Stop, and delete all data, including your campaigns    | `docker compose down -v`                 |
 | Change a port, the model or the provider's error rates | `cp .env.example .env`, then edit `.env` |
 
 ## Try the full flow
 
 1. **Find the audience.** Paste this brief and click "Find audience":
+
    > Remind shoppers in Istanbul who left items in their basket in the last 30 days without buying. Offer 30% off, and
    > sound friendly and brief.
 
    The page explains the audience in words. About 500 people match, and about 420 of them can be reached.
+
 2. **Check the messages.** They appear while they are written. Edit one: every change is saved and checked for every
    recipient. With an SMS of more than 160 characters, you can't approve.
 3. **Approve.** This saves the final messages, but sends nothing. "Change" cancels the approval.
@@ -60,13 +62,13 @@ Then try to break it:
 
 ## Example briefs
 
-| Brief | Mock | Claude |
-|---|---|---|
-| The brief above | Finds the audience | The same audience |
-| İstanbul'da oturan ve son 30 gün içinde sepetine ürün koyup satın almayan müşterilere %30 indirimi hatırlat. Kısa ve sıcak bir dille yaz. | The same audience, with Turkish messages | The same |
-| Offer 20% off to all customers. | Everyone, about 6,200 messages in one to two minutes | Not measured |
-| Tell women over 40 in Istanbul about our new spring collection. | Refused: the data has no gender or age | Refused for the same reason |
-| Tell all our customers that our new shop in Istanbul is open. Sound excited. | Refused: it doesn't understand the wording | Everyone, and Istanbul isn't taken for the audience |
+| Brief                                                                                                                                     | Mock                                                 | Claude                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------------------------------------- |
+| The brief above                                                                                                                           | Finds the audience                                   | The same audience                                   |
+| İstanbul'da oturan ve son 30 gün içinde sepetine ürün koyup satın almayan müşterilere %30 indirimi hatırlat. Kısa ve sıcak bir dille yaz. | The same audience, with Turkish messages             | The same                                            |
+| Offer 20% off to all customers.                                                                                                           | Everyone, about 6,200 messages in one to two minutes | Not measured                                        |
+| Tell women over 40 in Istanbul about our new spring collection.                                                                           | Refused: the data has no gender or age               | Refused for the same reason                         |
+| Tell all our customers that our new shop in Istanbul is open. Sound excited.                                                              | Refused: it doesn't understand the wording           | Everyone, and Istanbul isn't taken for the audience |
 
 An audience can depend on the city, the last purchase, the last cart addition, the total spent and the sign-up date.
 
@@ -125,10 +127,10 @@ measures the rate at the provider. `make test-go` and `make test-page` run one p
 
 Evals check how well Claude follows a brief. We ran Claude Sonnet 5.6 once per brief on 2027-01-01:
 
-| Set | Right | Cost | Checked by code |
-|---|---|---|---|
-| Audience | 5 of 5 | $0.044 | The same people as with the expected rule, or the expected refusal |
-| Messages | 5 of 5, all ready on the first try | $0.030 | Limits, variables, language, discount and invented facts |
+| Set      | Right                              | Cost   | Checked by code                                                    |
+| -------- | ---------------------------------- | ------ | ------------------------------------------------------------------ |
+| Audience | 5 of 5                             | $0.044 | The same people as with the expected rule, or the expected refusal |
+| Messages | 5 of 5, all ready on the first try | $0.030 | Limits, variables, language, discount and invented facts           |
 
 Each set has the example brief in English and Turkish, and one brief with hidden instructions. Ten briefs can show a
 serious problem, but they don't prove that Claude is reliable. Code also misses some mistakes: one email said "refresh
@@ -148,6 +150,7 @@ The [briefs](backend/evals) and [full answers](backend/evals/results) are in the
 ## Known limitations
 
 **Use**
+
 - There is no login. Anyone who can open the page can approve, so it is only reachable from your computer. A real
   deployment would need login, HTTPS and a secret database password.
 - On Linux, use Docker 28 or newer. Older versions can expose the ports to the local network. We haven't tested Linux.
@@ -156,6 +159,7 @@ The [briefs](backend/evals) and [full answers](backend/evals/results) are in the
 - An unapproved draft can't be opened again after a reload.
 
 **Delivery**
+
 - "Sent" means that the provider accepted the message, not that it arrived.
 - Avoiding duplicates depends on the provider recognizing repeated keys. Ours does, and a real one must too.
 - A message gets at most 8 requests in about 2 minutes. If the provider is down for longer, messages fail, and the page
@@ -167,6 +171,7 @@ The [briefs](backend/evals) and [full answers](backend/evals/results) are in the
 - The dashboard counts rows every second. That is fine for thousands of messages, but not for millions.
 
 **Content**
+
 - SMS are limited to 160 characters, as required. Phone networks split an SMS with letters such as "ş" after 70, which
   can cost more. The page warns about it.
 - We tested sending only with the mock model. Claude was measured with the ten evals above.
@@ -178,5 +183,4 @@ The [briefs](backend/evals) and [full answers](backend/evals/results) are in the
 - [docs/specs/](docs/specs): acceptance criteria for each milestone, and the tests that prove them
 - [CLAUDE.md](CLAUDE.md) and [ai-sessions/](ai-sessions): how this was built with Claude Code
 
-**AI tools:** the project was built with Claude Code. ChatGPT was used to discuss the architecture and to prepare some
-of the prompts.
+**AI tools:** the project was built with Claude Code. ChatGPT was used to discuss and prepare some of the prompts.
