@@ -1,9 +1,12 @@
 package segment
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +21,15 @@ type Audience struct {
 	Reachable int // on at least one channel
 	BySMS     int
 	ByEmail   int
+}
+
+// Recipient is someone in an audience whom we can reach. Phone and Email are empty if we can't or mustn't use them.
+type Recipient struct {
+	UserID    int64
+	FirstName string
+	City      string
+	Phone     string
+	Email     string
 }
 
 // Group is the people in an audience with the same first name and city, and how many of them we can reach on
@@ -35,8 +47,11 @@ type Database interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// reachable says for each channel whether someone agreed to it and we know where to send the message.
-const reachable = `u.sms_consent AND u.phone IS NOT NULL AS sms, u.email_consent AND u.email IS NOT NULL AS email`
+// Whether someone agreed to a channel and we know where to send the message.
+const (
+	bySMS   = `(u.sms_consent AND u.phone IS NOT NULL)`
+	byEmail = `(u.email_consent AND u.email IS NOT NULL)`
+)
 
 // Count finds the people who meet all conditions of the rule at the given time.
 func Count(ctx context.Context, db Database, rule Rule, now time.Time) (Audience, error) {
@@ -49,7 +64,7 @@ func Count(ctx context.Context, db Database, rule Rule, now time.Time) (Audience
 		       count(*) FILTER (WHERE sms OR email),
 		       count(*) FILTER (WHERE sms),
 		       count(*) FILTER (WHERE email)
-		FROM (SELECT ` + reachable + ` FROM users u WHERE ` + where + `) AS matching`
+		FROM (SELECT ` + bySMS + ` AS sms, ` + byEmail + ` AS email FROM users u WHERE ` + where + `) AS matching`
 	var a Audience
 	if err := db.QueryRow(ctx, sql, args...).Scan(&a.Matching, &a.Reachable, &a.BySMS, &a.ByEmail); err != nil {
 		return Audience{}, fmt.Errorf("count audience: %w", err)
@@ -57,32 +72,52 @@ func Count(ctx context.Context, db Database, rule Rule, now time.Time) (Audience
 	return a, nil
 }
 
-// Recipients returns the people in the audience who can be reached, in groups. The groups contain no contact
-// details.
-func Recipients(ctx context.Context, db Database, rule Rule, now time.Time) ([]Group, error) {
+// Recipients returns the people in the audience who can be reached, in the order of their IDs.
+func Recipients(ctx context.Context, db Database, rule Rule, now time.Time) ([]Recipient, error) {
 	if len(rule.conditions) == 0 && !rule.everyone {
 		return nil, errors.New("list recipients: the rule is empty")
 	}
 	where, args := buildWhere(rule, now, nil)
 	sql := `
-		SELECT first_name, city, count(*) FILTER (WHERE sms), count(*) FILTER (WHERE email)
-		FROM (SELECT u.first_name, u.city, ` + reachable + ` FROM users u WHERE ` + where + `) AS matching
-		WHERE sms OR email
-		GROUP BY first_name, city
-		ORDER BY first_name, city`
+		SELECT id, first_name, city, CASE WHEN sms THEN phone ELSE '' END, CASE WHEN email_ok THEN email ELSE '' END
+		FROM (SELECT u.id, u.first_name, u.city, u.phone, u.email, ` + bySMS + ` AS sms, ` + byEmail + ` AS email_ok
+		      FROM users u WHERE ` + where + `) AS matching
+		WHERE sms OR email_ok
+		ORDER BY id`
 	rows, err := db.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list recipients: %w", err)
 	}
-	groups, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Group, error) {
-		var g Group
-		err := row.Scan(&g.FirstName, &g.City, &g.BySMS, &g.ByEmail)
-		return g, err
+	people, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Recipient, error) {
+		var r Recipient
+		err := row.Scan(&r.UserID, &r.FirstName, &r.City, &r.Phone, &r.Email)
+		return r, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list recipients: %w", err)
 	}
-	return groups, nil
+	return people, nil
+}
+
+// Groups puts people with the same first name and city together. The groups contain no contact details.
+func Groups(people []Recipient) []Group {
+	type key struct{ firstName, city string }
+	groups := map[key]Group{}
+	for _, r := range people {
+		k := key{r.FirstName, r.City}
+		g := groups[k]
+		g.FirstName, g.City = r.FirstName, r.City
+		if r.Phone != "" {
+			g.BySMS++
+		}
+		if r.Email != "" {
+			g.ByEmail++
+		}
+		groups[k] = g
+	}
+	return slices.SortedFunc(maps.Values(groups), func(a, b Group) int {
+		return cmp.Or(strings.Compare(a.FirstName, b.FirstName), strings.Compare(a.City, b.City))
+	})
 }
 
 // buildWhere joins the SQL of all conditions. The text consists only of our own SQL and numbered

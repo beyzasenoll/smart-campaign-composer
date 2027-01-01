@@ -57,7 +57,11 @@ func TestRunCreatesTables(t *testing.T) {
 		"users.sms_consent boolean required",
 		"users.email_consent boolean required",
 	}
-	if got := columns(t, testdb.Connect(t, url)); !slices.Equal(got, want) {
+	// The tables for campaigns are tested where they are used.
+	got := slices.DeleteFunc(columns(t, testdb.Connect(t, url)), func(column string) bool {
+		return !strings.HasPrefix(column, "users.") && !strings.HasPrefix(column, "shopping_events.")
+	})
+	if !slices.Equal(got, want) {
 		t.Errorf("columns:\n got %q\nwant %q", got, want)
 	}
 }

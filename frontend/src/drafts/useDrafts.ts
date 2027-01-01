@@ -1,6 +1,6 @@
 import { computed, onMounted, onUnmounted, readonly, ref, shallowReadonly, shallowRef } from 'vue'
-import { checkDraft } from './checkDraft'
-import { streamDrafts, type Check, type Draft, type DraftError, type DraftsRequest, type Part } from './streamDrafts'
+import { saveDraft } from './saveDraft'
+import { streamDrafts, type Campaign, type Check, type Draft, type DraftError, type DraftsRequest, type Part } from './streamDrafts'
 
 // Both are a little longer than the API takes at most, which is 60 and 10 seconds.
 const writeTimeout = 65_000
@@ -30,12 +30,13 @@ export function useDrafts() {
     return original !== undefined && (Object.keys(original) as Part[]).some((part) => draft.value[part] !== original[part])
   })
   const error = ref<DraftError>() // only for "uncheckable" and "failed"
-  let details: DraftsRequest
+  const campaign = shallowRef<Campaign>() // as saved by the API, which can be older than the texts
+  let version = 0 // of the texts on the page. A late request can't replace a newer one.
   let request: AbortController | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
 
-  async function start(latest: DraftsRequest) {
-    details = latest
+  async function start(details: DraftsRequest) {
+    campaign.value = undefined
     draft.value = { ...nothing }
     written.value = undefined
     check.value = undefined
@@ -57,8 +58,7 @@ export function useDrafts() {
     } else {
       draft.value = { ...result.draft }
       written.value = result.draft
-      check.value = result.check
-      state.value = 'checked'
+      show(result)
     }
   }
 
@@ -70,16 +70,24 @@ export function useDrafts() {
 
   async function checkAgain() {
     begin('checking')
-    const { brief, audience } = details
-    const result = await send(checkTimeout, (signal) => checkDraft({ brief, audience, draft: draft.value }, signal))
+    const { id } = campaign.value!
+    const request = { version: ++version, draft: draft.value }
+    const result = await send(checkTimeout, (signal) => saveDraft(id, request, signal))
     if (!result) return
     if ('error' in result) {
       error.value = result.error
       state.value = 'uncheckable'
     } else {
-      check.value = result
-      state.value = 'checked'
+      show(result)
     }
+  }
+
+  /** Shows what the API says about exactly the texts on the page. */
+  function show(latest: { check: Check; campaign: Campaign }) {
+    check.value = latest.check
+    campaign.value = latest.campaign
+    version = latest.campaign.version
+    state.value = 'checked'
   }
 
   function begin(next: State) {
@@ -119,9 +127,11 @@ export function useDrafts() {
     state: readonly(state),
     check: shallowReadonly(check),
     error: readonly(error),
+    campaign: shallowReadonly(campaign),
     edited,
     start,
     edit,
     checkAgain,
+    show,
   }
 }

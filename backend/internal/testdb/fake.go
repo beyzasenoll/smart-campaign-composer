@@ -1,7 +1,9 @@
 package testdb
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -28,12 +30,21 @@ func (f Fake) Query(ctx context.Context, sql string, _ ...any) (pgx.Rows, error)
 	if strings.Contains(sql, "DISTINCT city") {
 		return &fakeRows{values: []string{"Istanbul"}}, f.Err
 	}
-	return &fakeRows{values: []string{"Ada", "Istanbul"}, done: f.Empty}, f.Err
+	return &fakeRows{values: []string{"Ada", "Istanbul", "+900000000001", "ada@example.com"}, done: f.Empty}, f.Err
 }
 
 // QueryRow returns a row in which every number is 1.
 func (f Fake) QueryRow(context.Context, string, ...any) pgx.Row {
 	return &fakeRows{err: f.Err}
+}
+
+// Begin never succeeds, because transactions need a real database.
+func (f Fake) Begin(ctx context.Context) (pgx.Tx, error) {
+	if f.Hangs {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return nil, cmp.Or(f.Err, errors.ErrUnsupported)
 }
 
 // fakeRows is one row. Every number in it is 1. The methods of pgx.Rows that aren't here would panic.
@@ -57,6 +68,8 @@ func (r *fakeRows) Scan(targets ...any) error {
 		case *string:
 			*target, texts = texts[0], texts[1:]
 		case *int:
+			*target = 1
+		case *int64:
 			*target = 1
 		}
 	}

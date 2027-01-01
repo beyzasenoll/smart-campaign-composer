@@ -15,19 +15,28 @@ Built in three steps, with a review after each.
 
 ### Step 1: Approval
 
-- [ ] AC-1: When the drafts are finished, the campaign is saved with its brief, audience and texts. Every checked
+- [x] AC-1: When the drafts are finished, the campaign is saved with its brief, audience and texts. Every checked
   edit is saved as a new version. An older edit that arrives late never replaces a newer one.
-- [ ] AC-2: The marketer sees how many SMS and emails would go out, and approves. This saves one message for each
+  (verified: `TestSave`, `TestSaveNothing`, `TestEdit`, `TestDraftsForAnAudience`, `TestDraftsThatCannotBeSaved`,
+  `CampaignDrafts.test.ts`)
+- [x] AC-2: The marketer sees how many SMS and emails would go out, and approves. This saves one message for each
   person and channel, with its final text and address. Either everything is saved or nothing. Nothing is sent yet.
-- [ ] AC-3: The backend refuses an approval, says why, and saves no messages if:
+  (verified: `TestApproveSavesMessages`, `TestApproveSavesAllOrNothing`, `CampaignDrafts.test.ts`, and in Docker with a
+  browser)
+- [x] AC-3: The backend refuses an approval, says why, and saves no messages if:
   - the draft isn't ready, or nobody can be reached
   - the texts or the brief aren't the ones on the screen
   - the list of recipients has changed. The page then shows the new numbers, and the marketer can approve again
-- [ ] AC-4: After approval, the page locks the texts. "Change" unlocks them, cancels the approval and deletes the
+  (verified: `TestApproveRefused`, `TestApproveRefusesChangedRecipients`, `TestTimeDoesNotChangeTheRecipients`, `TestApproval`,
+  `CampaignDrafts.test.ts`, and in Docker with a browser)
+- [x] AC-4: After approval, the page locks the texts. "Change" unlocks them, cancels the approval and deletes the
   messages. The backend does the same for any change, whatever the page does.
-- [ ] AC-5: "Start sending" works only for an approved campaign. After that, neither the campaign nor its list can
+  (verified: `TestChangeCancelsApproval`, `TestStartAndEditAtOnce`, `CampaignDrafts.test.ts`, `AudienceFinder.test.ts`)
+- [x] AC-5: "Start sending" works only for an approved campaign. After that, neither the campaign nor its list can
   be changed. Approving or starting twice, even at the same moment, has no further effect.
-- [ ] AC-6: The API refuses requests to any address other than `localhost` and `127.0.0.1`.
+  (verified: `TestStart`, `TestManyClicksAtOnce`, `TestStartAndEditAtOnce`, `TestApproval`, `TestTableRules`)
+- [x] AC-6: The API refuses requests to any address other than `localhost` and `127.0.0.1`.
+  (verified: `TestOnlyLocalAddresses`, and in Docker through the page's web server)
 
 ### Step 2: Delivery
 

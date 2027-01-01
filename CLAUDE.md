@@ -9,13 +9,14 @@ Stack: Go backend, Vue.js frontend, Claude API.
 ## Status
 
 Milestones 01, `docs/specs/01-foundation.md`, 02, `docs/specs/02-audience-rules.md`, and 03,
-`docs/specs/03-claude-audience-and-content.md`, are done. Approval and sending are not built yet.
+`docs/specs/03-claude-audience-and-content.md`, are done. Milestone 04,
+`docs/specs/04-approval-and-delivery.md`, is in progress: approval is built, sending is not.
 
 The Go code is in `backend/`: so far the API with `/healthz`, `/readyz`, `GET /api/model`,
-`POST /api/audience`, `POST /api/drafts` and `POST /api/drafts/check`, the setup program that creates the
-tables and the fake customers, and the evals. The page is in `frontend/`. It finds the audience for a brief,
-shows the drafts while they are written, and checks every edit. It uses Claude, or a mock model if there is no
-API key. It also shows the system status.
+`POST /api/audience`, `POST /api/drafts` and the routes of a campaign in `internal/api/campaigns.go`, the setup
+program that creates the tables and the fake customers, and the evals. The page is in `frontend/`. It finds the
+audience for a brief, shows the drafts while they are written, checks every edit, and lets the marketer approve and
+start the campaign. It uses Claude, or a mock model if there is no API key. It also shows the system status.
 
 ## Commands
 
@@ -41,9 +42,9 @@ The reasons and alternatives are in `DECISIONS.md`.
 - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
 - Backend packages are grouped by purpose. So far: `api`, `database` (address and safe error
   messages), `segment` (asks a model for an audience, checks its answer and finds the people), `content` (asks a
-  model for the texts, fills in variables and checks the limits), `llm` (Claude and the mock model; `audience.md`
+  model for the texts, fills in variables and checks the limits), `campaign` (saves, approves and starts), `llm` (Claude and the mock model; `audience.md`
   and `draft.md` have the instructions), `seed` (fake customers) and `testdb` (test databases).
-  `backend/evals` has the eval briefs and grades the answers. Planned: `campaign` and `delivery`.
+  `backend/evals` has the eval briefs and grades the answers. Planned: `delivery`.
 
 The default model is `claude-sonnet-5-6`. Open requirement questions are in `assumptions.md`. Don't assume
 an answer. Present the options and trade-offs, and let the user decide.
@@ -99,7 +100,8 @@ Logs
 Setup
 
 - Publish ports only on `127.0.0.1`. The database publishes none.
-- The API refuses requests from other websites. Every route has to go through `NewHandler`, which checks this.
+- The API refuses requests from other websites, and to other addresses than `localhost` and `127.0.0.1`. Every route
+  has to go through `NewHandler`, which checks this.
 - Never edit a committed migration in `backend/migrations/`. Add a new one.
 - `docker compose up` works without a `.env` file. Every setting has a default in `compose.yaml` and is
   listed in `.env.example`. A test compares the two.

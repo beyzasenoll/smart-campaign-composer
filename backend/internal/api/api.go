@@ -5,9 +5,13 @@ import (
 	"context"
 	"encoding/json/v2"
 	"log/slog"
+	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/campaign"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/content"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
@@ -18,7 +22,7 @@ const readyTimeout = time.Second
 
 // Database is what the API needs of a connection pool.
 type Database interface {
-	segment.Database
+	campaign.Database
 	Ping(ctx context.Context) error
 }
 
@@ -40,11 +44,35 @@ func NewHandler(db Database, model Model, modelName string, logger *slog.Logger)
 	mux.HandleFunc("GET /api/model", handleModel(reader))
 	mux.HandleFunc("POST /api/audience", handleAudience(db, model, reader, logger))
 	mux.HandleFunc("POST /api/drafts", handleDrafts(db, model, reader, logger))
-	mux.HandleFunc("POST /api/drafts/check", handleCheck(db, logger))
+	mux.HandleFunc("PUT /api/campaigns/{id}/draft", handleSaveDraft(db, logger))
+	mux.HandleFunc("POST /api/campaigns/{id}/approval", handleApprove(db, logger))
+	mux.HandleFunc("DELETE /api/campaigns/{id}/approval", handleCancel(db, logger))
+	mux.HandleFunc("POST /api/campaigns/{id}/start", handleStart(db, logger))
 
 	protection := http.NewCrossOriginProtection()
 	protection.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeError(w, wrongOrigin) }))
-	return protection.Handler(mux)
+	return onlyLocal(protection.Handler(mux))
+}
+
+// onlyLocal refuses requests to any other address than this computer's. A website can point its own domain here,
+// and the browser then takes this API for a part of that website.
+func onlyLocal(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if name, port, err := net.SplitHostPort(host); err == nil && isNumber(port) {
+			host = name
+		}
+		if !strings.EqualFold(host, "localhost") && host != "127.0.0.1" {
+			writeError(w, wrongAddress)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isNumber(text string) bool {
+	_, err := strconv.ParseUint(text, 10, 16)
+	return err == nil
 }
 
 // handleHealthz reports that the process is running. It must not check the database: that is what

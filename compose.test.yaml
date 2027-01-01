@@ -56,6 +56,7 @@ services:
 
   database:
     image: postgres:18.7-alpine
+    command: -c max_connections=300 # many tests run at the same time, each with its own connections
     networks: [isolated]
     environment:
       POSTGRES_PASSWORD: test

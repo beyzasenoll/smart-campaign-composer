@@ -43,7 +43,7 @@ func TestReadyzCanceledByClient(t *testing.T) {
 	handler, log := newHandler(t, downURL)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/readyz", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/readyz", nil))
 
 	if log.Len() > 0 {
 		t.Errorf("log = %q, want nothing", log)
@@ -67,12 +67,18 @@ func TestOtherWebsitesCanSendNothing(t *testing.T) {
 		{"the page in an older browser", map[string]string{"Origin": "http://localhost:3000"}, false},
 		{"no browser", nil, false},
 	}
-	for _, path := range []string{"/api/audience", "/api/drafts", "/api/drafts/check"} {
+	for path, method := range map[string]string{
+		"/api/audience":             http.MethodPost,
+		"/api/drafts":               http.MethodPost,
+		"/api/campaigns/1/draft":    http.MethodPut,
+		"/api/campaigns/1/approval": http.MethodPost,
+		"/api/campaigns/1/start":    http.MethodPost,
+	} {
 		for _, tt := range tests {
 			t.Run(path+" from "+tt.name, func(t *testing.T) {
 				t.Parallel()
 				handler, log := newHandler(t, downURL)
-				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+				request := httptest.NewRequest(method, "http://localhost"+path, strings.NewReader(`{}`))
 				request.Host = "localhost:3000"
 				for name, value := range tt.headers {
 					request.Header.Set(name, value)
@@ -84,8 +90,48 @@ func TestOtherWebsitesCanSendNothing(t *testing.T) {
 				} else if rec.Code == http.StatusForbidden {
 					t.Errorf("status %d with %s, want that it isn't refused", rec.Code, rec.Body)
 				}
-				if log.Len() > 0 {
+				if tt.refused && log.Len() > 0 {
 					t.Errorf("log = %q, want nothing", log)
+				}
+			})
+		}
+	}
+}
+
+// A website can point its own domain to this computer. For the browser, its requests then belong to that website,
+// so the check above lets them through.
+func TestOnlyLocalAddresses(t *testing.T) {
+	t.Parallel()
+
+	for host, allowed := range map[string]bool{
+		"localhost":              true,
+		"localhost:3000":         true,
+		"LocalHost:3000":         true,
+		"127.0.0.1":              true,
+		"127.0.0.1:8080":         true,
+		"evil.example":           false,
+		"evil.example:3000":      false,
+		"localhost.evil.example": false,
+		"127.0.0.1.evil.example": false,
+		"evil.example:localhost": false,
+		"192.168.1.10:3000":      false,
+		"":                       false,
+	} {
+		for _, path := range []string{"/healthz", "/readyz", "/api/model"} {
+			t.Run(path+" at "+host, func(t *testing.T) {
+				t.Parallel()
+				handler, _ := newHandler(t, downURL)
+				request := httptest.NewRequest(http.MethodGet, "http://localhost"+path, nil)
+				request.Host = host
+				// What a browser sends after the website has pointed its domain here.
+				request.Header.Set("Sec-Fetch-Site", "same-origin")
+				request.Header.Set("Origin", "http://"+host)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, request)
+				if !allowed {
+					checkResponse(t, rec, http.StatusMisdirectedRequest, `{"error":"wrong_address"}`)
+				} else if rec.Code == http.StatusMisdirectedRequest {
+					t.Errorf("status %d with %s, want that it isn't refused", rec.Code, rec.Body)
 				}
 			})
 		}
@@ -127,7 +173,7 @@ func TestUnsupportedRequests(t *testing.T) {
 
 			handler, _ := newHandler(t, downURL)
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
+			handler.ServeHTTP(rec, httptest.NewRequest(tt.method, "http://localhost"+tt.path, nil))
 
 			if rec.Code != tt.want {
 				t.Errorf("%s %s: status = %d, want %d", tt.method, tt.path, rec.Code, tt.want)
@@ -179,7 +225,7 @@ func newPool(t *testing.T, databaseURL string) *pgxpool.Pool {
 
 func get(handler http.Handler, path string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://localhost"+path, nil))
 	return rec
 }
 

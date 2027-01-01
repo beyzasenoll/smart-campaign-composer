@@ -133,7 +133,7 @@ func TestAudienceCanceledByClient(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	handler.ServeHTTP(httptest.NewRecorder(),
-		httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"reader":{"provider":"mock"},"brief":"Hello"}`)))
+		httptest.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/api/audience", strings.NewReader(`{"reader":{"provider":"mock"},"brief":"Hello"}`)))
 	if log.Len() > 0 {
 		t.Errorf("log = %q, want nothing", log)
 	}
@@ -141,6 +141,6 @@ func TestAudienceCanceledByClient(t *testing.T) {
 
 func postAudience(handler http.Handler, body string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/audience", strings.NewReader(body)))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://localhost/api/audience", strings.NewReader(body)))
 	return rec
 }

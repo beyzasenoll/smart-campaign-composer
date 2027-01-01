@@ -12,13 +12,15 @@ const maxCharacters = 2000
 const brief = ref('')
 const { model, refresh } = useModel()
 // Nobody but the marketer can write edited texts again, so they stay when the brief changes.
-const drafts = useTemplateRef('drafts')
-const { result, outdated, waiting, send } = useAudience(brief, () => drafts.value?.edited ?? false)
+const drafts = useTemplateRef<InstanceType<typeof CampaignDrafts>>('drafts')
+const { result, outdated, waiting, send, reset } = useAudience(brief, () => drafts.value?.edited ?? false)
 
 // Counts "🙂" as one character, like the API. brief.length would say two.
 const characters = computed(() => [...brief.value].length)
 const tooLong = computed(() => characters.value > maxCharacters)
-const canSend = computed(() => model.value && !waiting.value && !tooLong.value && brief.value.trim() !== '')
+// An approved campaign must not stand next to another brief.
+const locked = computed(() => drafts.value?.locked ?? false)
+const canSend = computed(() => model.value && !locked.value && !waiting.value && !tooLong.value && brief.value.trim() !== '')
 
 /** What the messages are written for, if the audience has someone who can be reached. */
 const selection = computed(() => {
@@ -32,6 +34,11 @@ const whyNoDrafts = computed(() =>
 // A new audience also gets new messages.
 function submit() {
   if (canSend.value && model.value && (drafts.value?.mayReplace() ?? true)) send(model.value)
+}
+
+function startOver() {
+  reset()
+  brief.value = ''
 }
 
 watch(result, (latest) => {
@@ -60,6 +67,7 @@ watch(result, (latest) => {
         id="brief"
         v-model="brief"
         rows="5"
+        :readonly="locked"
         aria-describedby="brief-length"
         :placeholder="exampleBriefs.placeholder"
       ></textarea>
@@ -88,6 +96,7 @@ watch(result, (latest) => {
       :model="model"
       :outdated="outdated"
       @model-changed="refresh"
+      @done="startOver"
     />
   </section>
 </template>

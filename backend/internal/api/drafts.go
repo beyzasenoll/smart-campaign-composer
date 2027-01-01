@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/campaign"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/content"
 )
 
@@ -22,7 +23,7 @@ const (
 	maxDraftsTime = 70 * time.Second
 
 	// Enough for texts that are several times too long, so that the marketer learns by how much.
-	maxCheckBody = maxDraftsBody + 100_000
+	maxDraftBody = 100_000
 )
 
 type draftsRequest struct {
@@ -31,8 +32,9 @@ type draftsRequest struct {
 }
 
 type finishedDraft struct {
-	Draft content.Draft `json:"draft"`
-	Check checkResponse `json:"check"`
+	Draft    content.Draft     `json:"draft"`
+	Check    checkResponse     `json:"check"`
+	Campaign campaign.Campaign `json:"campaign"`
 }
 
 type checkResponse struct {
@@ -49,13 +51,7 @@ type preview struct {
 	Body    string `json:"body,omitzero"`
 }
 
-type checkRequest struct {
-	Brief    string         `json:"brief"`
-	Audience jsontext.Value `json:"audience"`
-	Draft    content.Draft  `json:"draft"`
-}
-
-// handleDrafts writes the texts for an audience. The answer is a stream of events: each new piece as "text",
+// handleDrafts writes the texts for an audience, and saves them as a new campaign. The answer is a stream of events: each new piece as "text",
 // "correcting" if the pieces so far are void, and at the end "finished" or "failed". If it fails before the first
 // event, the answer is a normal error instead. Neither the brief nor a text may ever be logged.
 func handleDrafts(db Database, model content.Model, reader reader, logger *slog.Logger) http.HandlerFunc {
@@ -76,10 +72,16 @@ func handleDrafts(db Database, model content.Model, reader reader, logger *slog.
 		defer connection.SetWriteDeadline(time.Time{}) // the browser can use the connection again
 
 		events := &eventStream{w: w, connection: connection}
-		draft, check, err := content.Write(r.Context(), db, model, request.Brief, request.Audience, time.Now(), events)
+		now := time.Now()
+		draft, _, err := content.Write(r.Context(), db, model, request.Brief, request.Audience, now, events)
+		var saved campaign.Campaign
+		var check content.Check
+		if err == nil {
+			saved, check, err = campaign.Save(r.Context(), db, request.Brief, request.Audience, draft, now)
+		}
 		switch {
 		case err == nil:
-			events.send("finished", finishedDraft{draft, newCheckResponse(check)})
+			events.send("finished", finishedDraft{draft, newCheckResponse(check), saved})
 			return
 		case errors.Is(r.Context().Err(), context.Canceled):
 			return // The marketer is gone, so nobody needs an answer and nothing is broken.
@@ -140,29 +142,4 @@ func (s *eventStream) send(event string, data any) {
 	json.MarshalWrite(s.w, data)
 	fmt.Fprint(s.w, "\n\n")
 	s.connection.Flush()
-}
-
-// handleCheck checks a draft that the marketer has changed. No model takes part, so it doesn't matter who reads
-// briefs at the moment.
-func handleCheck(db Database, logger *slog.Logger) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var request checkRequest
-		problem := readRequest(w, r, maxCheckBody, draftTooLong, &request)
-		if problem == "" {
-			problem = cleanBrief(&request.Brief)
-		}
-		if problem != "" {
-			writeError(w, problem)
-			return
-		}
-		check, err := content.Recheck(r.Context(), db, request.Brief, request.Audience, request.Draft, time.Now())
-		switch {
-		case err == nil:
-			writeJSON(w, http.StatusOK, newCheckResponse(check))
-		case errors.Is(r.Context().Err(), context.Canceled):
-			// The marketer is already writing something else.
-		default:
-			writeError(w, draftFailure(logger, "no check", err))
-		}
-	}
 }

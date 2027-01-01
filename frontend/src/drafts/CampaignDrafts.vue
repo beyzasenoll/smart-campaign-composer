@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, watch } from 'vue'
 import type { Model } from '../audience/useModel'
+import CampaignApproval from './CampaignApproval.vue'
 import DraftText from './DraftText.vue'
 import type { DraftError, Part, Problem } from './streamDrafts'
+import { useApproval } from './useApproval'
 import { useDrafts } from './useDrafts'
 
 const props = defineProps<{
@@ -12,9 +14,11 @@ const props = defineProps<{
   /** The marketer has changed the brief since these messages were written. */
   outdated?: boolean
 }>()
-const emit = defineEmits<{ modelChanged: [] }>()
+const emit = defineEmits<{ modelChanged: []; done: [] }>()
 
-const { draft, state, check, error, edited, start, edit, checkAgain } = useDrafts()
+const { draft, state, check, error, campaign, edited, start, edit, checkAgain, show } = useDrafts()
+const approval = useApproval()
+const { locked, state: approvalState, error: approvalError } = approval
 
 const parts: { part: Part; name: string; channel: string; limit?: number; rows: number }[] = [
   { part: 'sms', name: 'SMS', channel: 'SMS', limit: 160, rows: 3 },
@@ -35,6 +39,18 @@ const errors: Record<DraftError, string> = {
   brief_empty: 'The brief is empty.',
   invalid_request: "The application couldn't read the request. Reload the page and try again.",
   disconnected: 'The connection to the application broke off. Check the system status below, then try again.',
+  unknown_campaign: 'This campaign no longer exists. Find the audience again to write a new one.',
+  old_version: 'A newer version of this campaign is saved.',
+  brief_changed: 'The messages were written for another brief.',
+  not_ready: 'The draft is not ready.',
+  recipients_changed: 'The recipients have changed since you opened this campaign. Look at the new numbers, then approve again.',
+  not_approved: 'The approval was canceled, so the campaign was not started. Approve it again.',
+  already_started: "The campaign has been started already, so it can't be changed.",
+}
+
+// What only means something for an approval. Everything else is the same as for the drafts.
+const approvalErrors: Partial<Record<DraftError, string>> = {
+  old_version: 'Another version of this campaign is saved, so the one on your screen was checked and saved again. Approve it if it is right.',
 }
 
 // An older check says nothing about the texts as they are now, and no check says anything about a new brief.
@@ -45,6 +61,10 @@ const started = computed(() => parts.some(({ part }) => draft.value[part] !== ''
 const status = computed(() => {
   if (props.outdated) {
     return "Outdated: you have changed the brief since these messages were written. They can't be approved like this. Find the audience again to get new ones, or undo the change to the brief."
+  }
+  if (approvalState.value === 'started') return 'The campaign has been started. It can no longer be changed.'
+  if (locked.value && approvalState.value !== 'approving') {
+    return 'Approved. Nothing has been sent yet. To change the messages, you have to cancel the approval.'
   }
   switch (state.value) {
     case 'writing':
@@ -102,7 +122,13 @@ function writeAgain() {
   if (mayReplace()) write()
 }
 
-defineExpose({ edited, mayReplace })
+async function approve() {
+  const changed = await approval.approve(campaign.value!, props.brief)
+  if (changed) show(changed)
+  else if (approvalError.value === 'old_version') checkAgain()
+}
+
+defineExpose({ edited, mayReplace, locked })
 
 onMounted(write)
 watch(error, (latest) => {
@@ -138,10 +164,22 @@ watch(error, (latest) => {
           :text="draft[part]"
           :checked="check !== undefined"
           :preview="check?.preview[part]"
+          :locked="locked"
           @edit="(text) => edit(part, text)"
         />
       </template>
     </div>
+
+    <p v-if="approvalError" role="alert" class="bad">{{ approvalErrors[approvalError] ?? errors[approvalError] }}</p>
+    <CampaignApproval
+      v-if="campaign && (ready || locked)"
+      :campaign="campaign"
+      :state="approvalState"
+      @approve="approve"
+      @cancel="approval.cancel(campaign)"
+      @start="approval.start(campaign)"
+      @done="emit('done')"
+    />
   </section>
 </template>
 
