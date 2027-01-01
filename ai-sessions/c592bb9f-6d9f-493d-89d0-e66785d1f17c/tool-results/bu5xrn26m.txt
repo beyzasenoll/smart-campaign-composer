@@ -1,0 +1,1317 @@
+milestone/02-audience-rules
+=== backend/cmd/api/main.go
+     1	// Command api serves the HTTP API.
+     2	package main
+     3	
+     4	import (
+     5		"context"
+     6		"errors"
+     7		"fmt"
+     8		"log/slog"
+     9		"net"
+    10		"net/http"
+    11		"os"
+    12	
+    13		"github.com/jackc/pgx/v5/pgxpool"
+    14	
+    15		"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
+    16		"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
+    17		"github.com/beyzasenoll/smart-campaign-composer/backend/internal/llm"
+    18	)
+    19	
+    20	func main() {
+    21		if err := run(os.Getenv); err != nil {
+    22			slog.Error("API stopped", "error", err)
+    23			os.Exit(1)
+    24		}
+    25	}
+    26	
+    27	// run serves the API until it fails. It also starts while the database is down, because the pool
+    28	// connects only when it's used.
+    29	func run(getenv func(string) string) error {
+    30		config, err := database.ParseURL(getenv("DATABASE_URL"))
+    31		if err != nil {
+    32			return err
+    33		}
+    34		db, err := pgxpool.NewWithConfig(context.Background(), config)
+    35		if err != nil {
+    36			return database.SafeError(err)
+    37		}
+    38		defer db.Close()
+    39	
+    40		ln, err := listen(getenv)
+    41		if err != nil {
+    42			return err
+    43		}
+    44		slog.Info("API started", "addr", ln.Addr().String())
+    45		return http.Serve(ln, api.NewHandler(db, llm.Mock{}, slog.Default()))
+    46	}
+    47	
+    48	// listen opens the address in API_ADDR. An empty address is an error, because Go would otherwise
+    49	// pick a random port.
+    50	func listen(getenv func(string) string) (net.Listener, error) {
+    51		addr := getenv("API_ADDR")
+    52		if addr == "" {
+    53			return nil, errors.New("API_ADDR is not set")
+    54		}
+    55		ln, err := net.Listen("tcp", addr)
+    56		if err != nil {
+    57			return nil, fmt.Errorf("open API address: %w", err)
+    58		}
+    59		return ln, nil
+    60	}
+=== backend/internal/api/api.go
+     1	// Package api defines the HTTP routes of the API.
+     2	package api
+     3	
+     4	import (
+     5		"context"
+     6		"encoding/json/v2"
+     7		"log/slog"
+     8		"net/http"
+     9		"time"
+    10	
+    11		"github.com/jackc/pgx/v5/pgxpool"
+    12	
+    13		"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
+    14		"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
+    15	)
+    16	
+    17	// readyTimeout is how long /readyz waits for the database.
+    18	const readyTimeout = time.Second
+    19	
+    20	// NewHandler returns the handler for all API routes.
+    21	func NewHandler(db *pgxpool.Pool, model segment.Model, logger *slog.Logger) http.Handler {
+    22		mux := http.NewServeMux()
+    23		mux.HandleFunc("GET /healthz", handleHealthz)
+    24		mux.HandleFunc("GET /readyz", handleReadyz(db, logger))
+    25		mux.HandleFunc("POST /api/audience", handleAudience(db, model, logger))
+    26		return mux
+    27	}
+    28	
+    29	// handleHealthz reports that the process is running. It must not check the database: that is what
+    30	// /readyz is for.
+    31	func handleHealthz(w http.ResponseWriter, _ *http.Request) {
+    32		writeStatus(w, http.StatusOK, "ok")
+    33	}
+    34	
+    35	// handleReadyz reports whether the API can query the database. The reason for a failure is only in
+    36	// the log.
+    37	func handleReadyz(db *pgxpool.Pool, logger *slog.Logger) http.HandlerFunc {
+    38		return func(w http.ResponseWriter, r *http.Request) {
+    39			ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
+    40			defer cancel()
+    41			err := db.Ping(ctx)
+    42			if r.Context().Err() != nil {
+    43				return // The client is gone, so the result says nothing about the database.
+    44			}
+    45			if err != nil {
+    46				logger.Error("database is not available", "reason", database.Reason(err))
+    47				writeStatus(w, http.StatusServiceUnavailable, "unavailable")
+    48				return
+    49			}
+    50			writeStatus(w, http.StatusOK, "ok")
+    51		}
+    52	}
+    53	
+    54	func writeStatus(w http.ResponseWriter, code int, status string) {
+    55		writeJSON(w, code, struct {
+    56			Status string `json:"status"`
+    57		}{status})
+    58	}
+    59	
+    60	// writeJSON ignores errors, because they only mean that the client is gone.
+    61	func writeJSON(w http.ResponseWriter, code int, body any) {
+    62		w.Header().Set("Content-Type", "application/json")
+    63		w.WriteHeader(code)
+    64		json.MarshalWrite(w, body)
+    65	}
+=== backend/internal/api/audience.go
+     1	package api
+     2	
+     3	import (
+     4		"context"
+     5		"encoding/json/v2"
+     6		"errors"
+     7		"io"
+     8		"log/slog"
+     9		"net/http"
+    10		"strings"
+    11		"time"
+    12		"unicode/utf8"
+    13	
+    14		"github.com/jackc/pgx/v5/pgxpool"
+    15	
+    16		"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
+    17		"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
+    18	)
+    19	
+    20	const (
+    21		maxBriefCharacters = 2000
+    22		// JSON may use up to 12 bytes for one character, as in "\ud83d\ude42". The rest is for the JSON around it.
+    23		maxAudienceBody = maxBriefCharacters*12 + 1000
+    24	)
+    25	
+    26	// errorCode tells the page what went wrong. The page has the words for it.
+    27	type errorCode string
+    28	
+    29	const (
+    30		invalidRequest      errorCode = "invalid_request"
+    31		briefEmpty          errorCode = "brief_empty"
+    32		briefTooLong        errorCode = "brief_too_long"
+    33		modelFailed         errorCode = "model_failed"
+    34		invalidAnswer       errorCode = "invalid_answer"
+    35		databaseUnavailable errorCode = "database_unavailable"
+    36	)
+    37	
+    38	type audienceResponse struct {
+    39		Answer     segment.AnswerType `json:"answer"`
+    40		Conditions []string           `json:"conditions,omitzero"` // in plain words
+    41		Audience   *audienceNumbers   `json:"audience,omitzero"`
+    42		Parts      []string           `json:"parts,omitzero"`  // what we can't filter by
+    43		Cities     []string           `json:"cities,omitzero"` // what would be possible instead
+    44	}
+    45	
+    46	type audienceNumbers struct {
+    47		Matching  int `json:"matching"`
+    48		Reachable int `json:"reachable"`
+    49		BySMS     int `json:"bySms"`
+    50		ByEmail   int `json:"byEmail"`
+    51	}
+    52	
+    53	// handleAudience answers who a brief is for. The brief must never be logged.
+    54	func handleAudience(db *pgxpool.Pool, model segment.Model, logger *slog.Logger) http.HandlerFunc {
+    55		return func(w http.ResponseWriter, r *http.Request) {
+    56			brief, problem := readBrief(w, r)
+    57			if problem != "" {
+    58				writeError(w, http.StatusBadRequest, problem)
+    59				return
+    60			}
+    61	
+    62			proposal, err := segment.Propose(r.Context(), db, model, brief, time.Now())
+    63			switch {
+    64			case err == nil:
+    65				writeJSON(w, http.StatusOK, newAudienceResponse(proposal))
+    66			case errors.Is(r.Context().Err(), context.Canceled):
+    67				// The marketer is gone, so nobody needs an answer and nothing is broken.
+    68			case errors.Is(err, segment.ErrModelFailed), errors.Is(err, segment.ErrModelTimeout):
+    69				logger.Error("no audience", "reason", err)
+    70				writeError(w, http.StatusBadGateway, modelFailed)
+    71			case errors.Is(err, segment.ErrInvalidAnswer):
+    72				logger.Error("no audience", "reason", err)
+    73				writeError(w, http.StatusBadGateway, invalidAnswer)
+    74			default:
+    75				logger.Error("no audience: database is not available", "reason", database.Reason(err))
+    76				writeError(w, http.StatusServiceUnavailable, databaseUnavailable)
+    77			}
+    78		}
+    79	}
+    80	
+    81	// readBrief returns the brief, or what is wrong with the request.
+    82	func readBrief(w http.ResponseWriter, r *http.Request) (string, errorCode) {
+    83		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAudienceBody))
+    84		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+    85			return "", briefTooLong
+    86		}
+    87		var request struct {
+    88			Brief string `json:"brief"`
+    89		}
+    90		if err != nil || json.Unmarshal(body, &request, json.RejectUnknownMembers(true)) != nil {
+    91			return "", invalidRequest
+    92		}
+    93		switch {
+    94		case strings.TrimSpace(request.Brief) == "":
+    95			return "", briefEmpty
+    96		case utf8.RuneCountInString(request.Brief) > maxBriefCharacters:
+    97			return "", briefTooLong
+    98		}
+    99		return request.Brief, ""
+   100	}
+   101	
+   102	func newAudienceResponse(p segment.Proposal) audienceResponse {
+   103		response := audienceResponse{Answer: p.Type}
+   104		switch p.Type {
+   105		case segment.AnswerRule, segment.AnswerEveryone:
+   106			response.Conditions = p.Rule.Describe()
+   107			numbers := audienceNumbers(p.Audience)
+   108			response.Audience = &numbers
+   109		case segment.AnswerUnsupported:
+   110			response.Parts = p.Unsupported
+   111			response.Cities = p.Cities
+   112		}
+   113		return response
+   114	}
+   115	
+   116	func writeError(w http.ResponseWriter, status int, code errorCode) {
+   117		writeJSON(w, status, struct {
+   118			Error errorCode `json:"error"`
+   119		}{code})
+   120	}
+=== backend/internal/llm/mock.go
+     1	// Package llm contains the models that turn a brief into an answer.
+     2	package llm
+     3	
+     4	import (
+     5		"context"
+     6		"encoding/json/v2"
+     7		"fmt"
+     8	
+     9		"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
+    10	)
+    11	
+    12	// Mock stands in for a real model. It knows a few English phrases for every condition, and the Turkish
+    13	// wording of the example brief. It never ignores a word: if one doesn't belong to a phrase it knows,
+    14	// the answer is that it can't use this part of the brief.
+    15	type Mock struct{}
+    16	
+    17	// answer is the JSON that segment.ParseAnswer expects.
+    18	type answer struct {
+    19		Answer segment.AnswerType `json:"answer"`
+    20		Rule   *rule              `json:"rule,omitzero"`
+    21		Parts  []string           `json:"parts,omitzero"`
+    22	}
+    23	
+    24	// ProposeAudience implements segment.Model. The same brief always gets the same answer.
+    25	func (Mock) ProposeAudience(_ context.Context, request segment.Request) ([]byte, error) {
+    26		b := read(request.Brief, request.Cities)
+    27		a := answer{Answer: segment.AnswerNoAudience}
+    28		if parts := b.unused(); len(parts) > 0 {
+    29			a = answer{Answer: segment.AnswerUnsupported, Parts: parts}
+    30		} else if len(b.conditions) > 0 {
+    31			a = answer{Answer: segment.AnswerRule, Rule: &rule{b.conditions}}
+    32		} else if b.everyone {
+    33			a = answer{Answer: segment.AnswerEveryone}
+    34		}
+    35		data, err := json.Marshal(a)
+    36		if err != nil {
+    37			return nil, fmt.Errorf("write the mock answer: %w", err)
+    38		}
+    39		return data, nil
+    40	}
+=== backend/internal/llm/phrases.go
+     1	package llm
+     2	
+     3	import (
+     4		"cmp"
+     5		"encoding/json/jsontext"
+     6		"encoding/json/v2"
+     7		"regexp"
+     8		"slices"
+     9		"strconv"
+    10		"strings"
+    11	
+    12		"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
+    13	)
+    14	
+    15	type rule struct {
+    16		Conditions []condition `json:"conditions"`
+    17	}
+    18	
+    19	type condition struct {
+    20		Field    string         `json:"field"`
+    21		Operator string         `json:"operator"`
+    22		Cities   []string       `json:"cities,omitzero"`
+    23		Days     int            `json:"days,omitzero"`
+    24		Amount   jsontext.Value `json:"amount,omitzero"`
+    25	}
+    26	
+    27	// The conditions of a rule are sorted in this order, so the same audience gives the same answer.
+    28	var fieldOrder = []string{"city", "signup", "last_cart_add", "last_purchase", "total_spent"}
+    29	
+    30	// Words that say nothing about the audience wherever they are. Keep this list short: every word here is
+    31	// ignored. "But", "who", "or" and "not" must never be here. "Everyone but those in Istanbul" would
+    32	// otherwise select exactly the wrong people.
+    33	var fillers = []string{
+    34		".", ",", "and", "to", "for", "please", "remind", "tell", "notify", "contact", "invite", "message", "send", "offer", "give",
+    35		"ve", "hatirlat", "gonder",
+    36	}
+    37	
+    38	// Parts of the phrases below. All of them see folded words with one space in between.
+    39	const (
+    40		who  = `(?:who |that )?`
+    41		have = `(?:have |has )?`
+    42		but  = `(?:, )?(?:but |and )?`
+    43	
+    44		period     = `(?:in|within|over|during) the (?:last|past) (\d+) (days?|weeks?)`
+    45		bought     = `(?:bought|purchased|ordered|made a purchase|placed an order)`
+    46		buy        = `(?:buy|purchase|order|make a purchase|place an order)`
+    47		filledCart = `(?:left|added|put|placed) (?:items?|products?|something) (?:in|into|to) (?:their|the) (?:cart|basket)`
+    48		leftCart   = `abandoned (?:their|a) (?:cart|basket)`
+    49	
+    50		haveNotBought = `(?:(?:have not|haven't|has not|hasn't) ` + bought + `|(?:did not|didn't) ` + buy + `)`
+    51		withoutBuying = `without (?:buying|purchasing|ordering|a purchase)`
+    52		never         = have + `never ` + bought + `(?: anything)?`
+    53		notBought     = `(?:` + haveNotBought + `|` + withoutBuying + `|without checking out)(?: anything| them)?`
+    54	
+    55		amount = `(\S+) (?:lira|liras|tl|try)`
+    56	
+    57		people        = `(?:customers|people|shoppers|users)`
+    58		everyone      = `(?:everyone|everybody|(?:all|every)(?: of)?(?: our| the)? (?:customer|customers|people|shoppers|users))`
+    59		turkishPeople = `(?:musterilere|kullanicilara)`
+    60	
+    61		tone        = `(?:friendly|warm|polite|cheerful|casual|formal|professional|short|brief|concise|simple)`
+    62		tones       = tone + `(?:(?: ,)?(?: and| but)? ` + tone + `)*`
+    63		turkishTone = `(?:samimi|sicak|kibar|kisa|sade)`
+    64	)
+    65	
+    66	// phrase is a way to express conditions. Its groups are the parts of the match in parentheses.
+    67	type phrase struct {
+    68		pattern *regexp.Regexp
+    69		read    func(groups []string) []condition
+    70	}
+    71	
+    72	// Longer phrases come first. Otherwise a part of them would be taken for something else.
+    73	var conditionPhrases = []phrase{
+    74		// Only after filling a cart can "without buying" mean "not since then".
+    75		{whole(who + have + filledCart + ` ` + period + ` ` + but + notBought + ` ` + period), func(g []string) []condition {
+    76			return []condition{within("last_cart_add", g[0], g[1]), notWithin("last_purchase", g[2], g[3])}
+    77		}},
+    78		{whole(who + have + filledCart + ` ` + period + ` ` + but + notBought + `(?: since)?`), cartWithoutPurchase},
+    79		{whole(who + have + leftCart + ` ` + period + `(?: ` + but + notBought + `(?: since)?)?`), cartWithoutPurchase},
+    80		{whole(`son (\d+) (gun)(?:de| icinde) sepetine urun (?:koyup|ekleyip) (?:satin almayan|alisveris yapmayan)`), cartWithoutPurchase},
+    81		{whole(who + have + `(?:` + leftCart + `|` + filledCart + ` ` + but + notBought + `(?: since)?)`), func([]string) []condition {
+    82			return []condition{notSinceCart}
+    83		}},
+    84		{whole(who + have + filledCart + ` ` + period), func(g []string) []condition {
+    85			return []condition{within("last_cart_add", g[0], g[1])}
+    86		}},
+    87	
+    88		{whole(but + who + `(?:` + haveNotBought + `(?: anything)?|` + never + `|` + withoutBuying + `(?: anything)?|with no purchases?) ` + period),
+    89			func(g []string) []condition { return []condition{notWithin("last_purchase", g[0], g[1])} }},
+    90		{whole(but + who + never), func([]string) []condition {
+    91			return []condition{{Field: "last_purchase", Operator: "never"}}
+    92		}},
+    93		{whole(who + have + bought + `(?: something| anything)? ` + period), func(g []string) []condition {
+    94			return []condition{within("last_purchase", g[0], g[1])}
+    95		}},
+    96	
+    97		{whole(who + have + `(?:signed up|registered|joined) ` + period), func(g []string) []condition {
+    98			return []condition{within("signup", g[0], g[1])}
+    99		}},
+   100		{whole(who + have + `(?:signed up|registered|joined) (?:more than|over) (\d+) (days?|weeks?) ago`), func(g []string) []condition {
+   101			return []condition{{Field: "signup", Operator: "more_than_days_ago", Days: days(g[0], g[1])}}
+   102		}},
+   103	
+   104		{whole(who + have + `spent at least ` + amount + ` ` + period), spent("at_least")},
+   105		{whole(who + have + `spent ` + amount + ` or more ` + period), spent("at_least")},
+   106		{whole(who + have + `spent (?:at most|no more than|up to) ` + amount + ` ` + period), spent("at_most")},
+   107		{whole(who + have + `spent ` + amount + ` or less ` + period), spent("at_most")},
+   108	}
+   109	
+   110	// cityPhrases returns the phrases for the cities in our data. All others stay unknown words.
+   111	func cityPhrases(cities []string) []phrase {
+   112		if len(cities) == 0 {
+   113			return nil
+   114		}
+   115		names := map[string]string{}
+   116		var patterns []string
+   117		for _, city := range cities {
+   118			name := segment.Fold(city)
+   119			names[name] = city
+   120			patterns = append(patterns, regexp.QuoteMeta(name))
+   121		}
+   122		city := `(?:` + strings.Join(patterns, `|`) + `)`
+   123		and := `(?: , and | , or | , | and | or )`
+   124		live := `(?:live |living |based |located )?(?:in|from) `
+   125		not := `(?:(?:are |is |do |does )?not |aren't |isn't |don't |doesn't )`
+   126	
+   127		find := regexp.MustCompile(`\b` + city + `\b`)
+   128		read := func(operator string) func([]string) []condition {
+   129			return func(g []string) []condition {
+   130				c := condition{Field: "city", Operator: operator}
+   131				for _, name := range find.FindAllString(g[0], -1) {
+   132					c.Cities = append(c.Cities, names[name])
+   133				}
+   134				return []condition{c}
+   135			}
+   136		}
+   137		return []phrase{
+   138			// "Not in Istanbul or in Ankara" can mean two things, so "in" can't be repeated here.
+   139			{whole(but + who + `(?:` + not + live + `|outside (?:of )?)(` + city + `(?:` + and + city + `)*)`), read("not_in")},
+   140			{whole(who + `(?:are |is )?` + live + `(` + city + `(?:` + and + `(?:in |from )?` + city + `)*)`), read("in")},
+   141			{whole(`(` + city + `)'?[dt][ae](?:ki| oturan| yasayan)`), read("in")},
+   142		}
+   143	}
+   144	
+   145	var (
+   146		everyonePhrase = whole(everyone)
+   147		peoplePhrase   = whole(`(?:(?:our|the|all) )?` + people + `|those|` + turkishPeople)
+   148	
+   149		// What the message should say, and how. It has no effect yet.
+   150		messagePhrases = []*regexp.Regexp{
+   151			whole(`(?:them )?(?:about )?(?:a |the |our |their )?\d+ (?:%|percent) (?:off|discount)`),
+   152			whole(`(?:them )?(?:about )?free (?:shipping|delivery)`),
+   153			whole(`(?:about|of) their (?:cart|basket)`),
+   154			whole(`(?:a )?(?:message|reminder)`),
+   155			whole(`(?:sound|be|keep it|make it) ` + tones),
+   156			whole(`(?:write )?(?:in |use )?a ` + tones + ` (?:tone|style|voice|message)`),
+   157			whole(`% \d+ indirim(?:i| hatirlatmasi)?`),
+   158			whole(turkishTone + `(?:(?: ve| ama)? ` + turkishTone + `)* (?:bir dille yaz|olsun)`),
+   159		}
+   160	)
+   161	
+   162	// whole returns a pattern that matches complete words only.
+   163	func whole(pattern string) *regexp.Regexp {
+   164		return regexp.MustCompile(`(?:^| )(?:` + pattern + `)(?: |$)`)
+   165	}
+   166	
+   167	var notSinceCart = condition{Field: "last_purchase", Operator: "not_since_last_cart_add"}
+   168	
+   169	func cartWithoutPurchase(g []string) []condition {
+   170		return []condition{within("last_cart_add", g[0], g[1]), notSinceCart}
+   171	}
+   172	
+   173	func within(field, number, unit string) condition {
+   174		return condition{Field: field, Operator: "within_days", Days: days(number, unit)}
+   175	}
+   176	
+   177	func notWithin(field, number, unit string) condition {
+   178		return condition{Field: field, Operator: "not_within_days", Days: days(number, unit)}
+   179	}
+   180	
+   181	func spent(operator string) func([]string) []condition {
+   182		return func(g []string) []condition {
+   183			return []condition{{Field: "total_spent", Operator: operator, Amount: lira(g[0]), Days: days(g[1], g[2])}}
+   184		}
+   185	}
+   186	
+   187	// days returns 0, which no rule allows, for a number that is too large for Go.
+   188	func days(number, unit string) int {
+   189		n, err := strconv.Atoi(number)
+   190		if err != nil || n > 1000 {
+   191			return 0
+   192		}
+   193		if strings.HasPrefix(unit, "week") {
+   194			return n * 7
+   195		}
+   196		return n
+   197	}
+   198	
+   199	var thousands = regexp.MustCompile(`^\d{1,3}(?:,\d{3})+(?:\.\d+)?$`)
+   200	
+   201	// lira turns "1,499.90" into 1499.90. The rule check refuses everything that isn't a plain number.
+   202	func lira(number string) jsontext.Value {
+   203		if thousands.MatchString(number) {
+   204			number = strings.ReplaceAll(number, ",", "")
+   205		}
+   206		return jsontext.Value(number)
+   207	}
+   208	
+   209	// brief is a brief in which every word is marked as used or not.
+   210	type brief struct {
+   211		original   string
+   212		words      []word
+   213		used       []bool
+   214		cities     []string
+   215		conditions []condition
+   216		everyone   bool
+   217	}
+   218	
+   219	func read(original string, cities []string) *brief {
+   220		b := &brief{original: original, words: splitWords(original), cities: cities}
+   221		b.used = make([]bool, len(b.words))
+   222	
+   223		for _, p := range slices.Concat(cityPhrases(cities), conditionPhrases) {
+   224			b.use(p.pattern, func(groups []string) bool { return b.add(p.read(groups)) })
+   225		}
+   226		// A second group of people would need an "or" between conditions, which a rule can't express.
+   227		hasPeople := false
+   228		onlyOnce := func([]string) bool {
+   229			first := !hasPeople
+   230			hasPeople = true
+   231			return first
+   232		}
+   233		b.use(everyonePhrase, func(groups []string) bool {
+   234			b.everyone = true
+   235			return onlyOnce(groups)
+   236		})
+   237		b.use(peoplePhrase, onlyOnce)
+   238		for _, pattern := range messagePhrases {
+   239			b.use(pattern, func([]string) bool { return true })
+   240		}
+   241		slices.SortFunc(b.conditions, func(x, y condition) int {
+   242			return cmp.Or(
+   243				cmp.Compare(slices.Index(fieldOrder, x.Field), slices.Index(fieldOrder, y.Field)),
+   244				cmp.Compare(x.Operator, y.Operator),
+   245			)
+   246		})
+   247		return b
+   248	}
+   249	
+   250	// use looks for the pattern in the words that aren't used yet. It marks the words of each match as used
+   251	// if accept agrees.
+   252	func (b *brief) use(pattern *regexp.Regexp, accept func(groups []string) bool) {
+   253		for first := 0; first < len(b.words); {
+   254			// Only words next to each other can form a phrase, so used ones separate the text.
+   255			last := first
+   256			for last < len(b.words) && !b.used[last] {
+   257				last++
+   258			}
+   259			if last == first {
+   260				first++
+   261				continue
+   262			}
+   263			var text strings.Builder
+   264			var starts []int // where each word starts in the text
+   265			for _, w := range b.words[first:last] {
+   266				if text.Len() > 0 {
+   267					text.WriteByte(' ')
+   268				}
+   269				starts = append(starts, text.Len())
+   270				text.WriteString(w.text)
+   271			}
+   272			match := pattern.FindStringSubmatchIndex(text.String())
+   273			if match == nil {
+   274				first = last
+   275				continue
+   276			}
+   277			var groups []string
+   278			for i := 2; i < len(match); i += 2 {
+   279				if match[i] < 0 {
+   280					groups = append(groups, "")
+   281					continue
+   282				}
+   283				groups = append(groups, text.String()[match[i]:match[i+1]])
+   284			}
+   285			accepted := accept(groups)
+   286			for i, start := range starts {
+   287				if start < match[0] || start >= match[1] {
+   288					continue
+   289				}
+   290				b.used[first+i] = accepted
+   291				last = first + i + 1
+   292			}
+   293			first = last
+   294		}
+   295	}
+   296	
+   297	// add accepts the conditions if a rule can contain them, and if the brief hasn't said anything of the
+   298	// same kind before. Two cities in different places would otherwise mean people who live in both.
+   299	func (b *brief) add(conditions []condition) bool {
+   300		for _, c := range conditions {
+   301			if slices.ContainsFunc(b.conditions, func(other condition) bool {
+   302				return other.Field == c.Field && other.Operator == c.Operator
+   303			}) {
+   304				return false
+   305			}
+   306		}
+   307		data, err := json.Marshal(rule{conditions})
+   308		if err != nil {
+   309			return false // for example an amount that isn't a number
+   310		}
+   311		if _, err := segment.Parse(data, b.cities); err != nil {
+   312			return false
+   313		}
+   314		b.conditions = append(b.conditions, conditions...)
+   315		return true
+   316	}
+   317	
+   318	// unused returns the parts of the brief that belong to no phrase, as they are written in the brief.
+   319	func (b *brief) unused() []string {
+   320		var parts []string
+   321		start, end := -1, -1 // the current part, or -1
+   322		finish := func() {
+   323			if start >= 0 {
+   324				parts = append(parts, strings.Join(strings.Fields(b.original[start:end]), " "))
+   325			}
+   326			start = -1
+   327		}
+   328		for i, w := range b.words {
+   329			switch {
+   330			case b.used[i], w.text == ".", w.text == ",":
+   331				finish()
+   332			case slices.Contains(fillers, w.text):
+   333				// It belongs to the part if an unknown word follows.
+   334			default:
+   335				if start < 0 {
+   336					start = w.start
+   337				}
+   338				end = w.end
+   339			}
+   340		}
+   341		finish()
+   342		return parts
+   343	}
+=== backend/internal/llm/words.go
+     1	package llm
+     2	
+     3	import (
+     4		"strings"
+     5		"unicode"
+     6		"unicode/utf8"
+     7	
+     8		"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
+     9	)
+    10	
+    11	// word is a word, a number or a symbol of a brief.
+    12	type word struct {
+    13		text       string // as the phrases expect it: lower case, without accents
+    14		start, end int    // its place in the brief
+    15	}
+    16	
+    17	// Most punctuation ends a phrase, like a full stop.
+    18	const punctuation = `.!?;:()[]"“”„«»'‘’-–—`
+    19	
+    20	func splitWords(brief string) []word {
+    21		var words []word
+    22		for start := 0; start < len(brief); {
+    23			r, size := utf8.DecodeRuneInString(brief[start:])
+    24			end := start + size
+    25			switch {
+    26			case unicode.IsSpace(r):
+    27			case isWordRune(r):
+    28				end = start + wordLength(brief[start:])
+    29				words = append(words, word{segment.Fold(brief[start:end]), start, end})
+    30			case strings.ContainsRune(punctuation, r):
+    31				words = append(words, word{".", start, end})
+    32			default:
+    33				words = append(words, word{string(r), start, end})
+    34			}
+    35			start = end
+    36		}
+    37		return words
+    38	}
+    39	
+    40	// wordLength also covers signs inside a word, such as "didn't", "left-handed" and "1,499.90".
+    41	func wordLength(text string) int {
+    42		length := 0
+    43		var previous rune
+    44		for length < len(text) {
+    45			r, size := utf8.DecodeRuneInString(text[length:])
+    46			next, _ := utf8.DecodeRuneInString(text[length+size:])
+    47			inside := strings.ContainsRune("'’-", r) && isWordRune(previous) && isWordRune(next) ||
+    48				strings.ContainsRune(".,", r) && unicode.IsDigit(previous) && unicode.IsDigit(next)
+    49			if !isWordRune(r) && !inside {
+    50				break
+    51			}
+    52			length += size
+    53			previous = r
+    54		}
+    55		return length
+    56	}
+    57	
+    58	func isWordRune(r rune) bool {
+    59		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r)
+    60	}
+=== backend/internal/segment/answer.go
+     1	package segment
+     2	
+     3	import (
+     4		"encoding/json/jsontext"
+     5		"errors"
+     6		"fmt"
+     7		"strings"
+     8	)
+     9	
+    10	// AnswerType says how the model understood a brief.
+    11	type AnswerType string
+    12	
+    13	// The only answers a model can give.
+    14	const (
+    15		AnswerRule        AnswerType = "rule"
+    16		AnswerEveryone    AnswerType = "everyone"    // only if the brief says so
+    17		AnswerUnsupported AnswerType = "unsupported" // at least one part can't be expressed as a condition
+    18		AnswerNoAudience  AnswerType = "no_audience" // the brief doesn't say who should get the message
+    19	)
+    20	
+    21	// Answer is a checked answer of the model.
+    22	type Answer struct {
+    23		Type        AnswerType
+    24		Rule        Rule     // for AnswerRule and AnswerEveryone
+    25		Unsupported []string // for AnswerUnsupported: the parts of the brief we can't filter by
+    26	}
+    27	
+    28	// ParseAnswer checks the JSON answer of a model. Each type of answer has its own values and refuses all
+    29	// others, so an answer can't say two things at once.
+    30	func ParseAnswer(data []byte, cities []string) (Answer, error) {
+    31		// A pointer is nil when the value is missing or null.
+    32		var input struct {
+    33			Answer AnswerType      `json:"answer"`
+    34			Rule   *jsontext.Value `json:"rule"`
+    35			Parts  []string        `json:"parts"`
+    36		}
+    37		if err := unmarshal(data, &input); err != nil {
+    38			return Answer{}, fmt.Errorf("not a valid answer: %w", err)
+    39		}
+    40	
+    41		answer := Answer{Type: input.Answer}
+    42		switch input.Answer {
+    43		case AnswerRule, AnswerEveryone, AnswerUnsupported, AnswerNoAudience:
+    44		default:
+    45			return Answer{}, fmt.Errorf("answer %q is unknown", input.Answer)
+    46		}
+    47		if err := checkPresence("rule", input.Answer == AnswerRule, input.Rule != nil); err != nil {
+    48			return Answer{}, err
+    49		}
+    50		if err := checkPresence("parts", input.Answer == AnswerUnsupported, input.Parts != nil); err != nil {
+    51			return Answer{}, err
+    52		}
+    53	
+    54		switch input.Answer {
+    55		case AnswerRule:
+    56			rule, err := Parse(*input.Rule, cities)
+    57			if err != nil {
+    58				return Answer{}, err
+    59			}
+    60			answer.Rule = rule
+    61		case AnswerEveryone:
+    62			answer.Rule = Rule{everyone: true}
+    63		case AnswerUnsupported:
+    64			if len(input.Parts) == 0 {
+    65				return Answer{}, errors.New("parts is empty")
+    66			}
+    67			for i, part := range input.Parts {
+    68				if strings.TrimSpace(part) == "" {
+    69					return Answer{}, fmt.Errorf("part %d is blank", i+1)
+    70				}
+    71			}
+    72			answer.Unsupported = input.Parts
+    73		}
+    74		return answer, nil
+    75	}
+    76	
+    77	// checkPresence refuses a value that is missing, or that is given where it has no meaning.
+    78	func checkPresence(name string, needed, given bool) error {
+    79		switch {
+    80		case needed && !given:
+    81			return fmt.Errorf("%s is missing", name)
+    82		case given && !needed:
+    83			return fmt.Errorf("%s doesn't belong here", name)
+    84		}
+    85		return nil
+    86	}
+=== backend/internal/segment/audience.go
+     1	package segment
+     2	
+     3	import (
+     4		"context"
+     5		"errors"
+     6		"fmt"
+     7		"strconv"
+     8		"strings"
+     9		"time"
+    10	
+    11		"github.com/jackc/pgx/v5"
+    12	)
+    13	
+    14	// Audience says how many people a rule finds, and how many of them we can reach. Someone is reachable
+    15	// on a channel if they agreed to it and we have their phone number or email address.
+    16	type Audience struct {
+    17		Matching  int
+    18		Reachable int // on at least one channel
+    19		BySMS     int
+    20		ByEmail   int
+    21	}
+    22	
+    23	// Database is a connection, a pool or a transaction.
+    24	type Database interface {
+    25		Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+    26		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+    27	}
+    28	
+    29	// Count finds the people who meet all conditions of the rule at the given time.
+    30	func Count(ctx context.Context, db Database, rule Rule, now time.Time) (Audience, error) {
+    31		if len(rule.conditions) == 0 && !rule.everyone {
+    32			return Audience{}, errors.New("count audience: the rule is empty")
+    33		}
+    34		where, args := buildWhere(rule, now)
+    35		sql := `
+    36			SELECT count(*),
+    37			       count(*) FILTER (WHERE sms OR email),
+    38			       count(*) FILTER (WHERE sms),
+    39			       count(*) FILTER (WHERE email)
+    40			FROM (
+    41				SELECT u.sms_consent AND u.phone IS NOT NULL AS sms,
+    42				       u.email_consent AND u.email IS NOT NULL AS email
+    43				FROM users u
+    44				WHERE ` + where + `
+    45			) AS matching`
+    46		var a Audience
+    47		if err := db.QueryRow(ctx, sql, args...).Scan(&a.Matching, &a.Reachable, &a.BySMS, &a.ByEmail); err != nil {
+    48			return Audience{}, fmt.Errorf("count audience: %w", err)
+    49		}
+    50		return a, nil
+    51	}
+    52	
+    53	// buildWhere joins the SQL of all conditions. The text consists only of our own SQL and numbered
+    54	// parameters such as $1. Every value goes into args, which PostgreSQL receives separately.
+    55	func buildWhere(rule Rule, now time.Time) (string, []any) {
+    56		if rule.everyone {
+    57			return "true", nil
+    58		}
+    59		var parts []string
+    60		var args []any
+    61		for _, c := range rule.conditions {
+    62			sql := supported[c.kind].sql
+    63			for _, value := range []struct {
+    64				place string
+    65				value any
+    66			}{
+    67				{"{cities}", c.cities},
+    68				{"{since}", now.Add(-time.Duration(c.days) * 24 * time.Hour)},
+    69				{"{now}", now},
+    70				{"{kurus}", c.kurus},
+    71			} {
+    72				// PostgreSQL refuses parameters that the query doesn't use.
+    73				if strings.Contains(sql, value.place) {
+    74					args = append(args, value.value)
+    75					sql = strings.ReplaceAll(sql, value.place, "$"+strconv.Itoa(len(args)))
+    76				}
+    77			}
+    78			parts = append(parts, sql)
+    79		}
+    80		return strings.Join(parts, " AND "), args
+    81	}
+    82	
+    83	// Cities returns the cities in our data. A rule can name only these.
+    84	func Cities(ctx context.Context, db Database) ([]string, error) {
+    85		rows, err := db.Query(ctx, "SELECT DISTINCT city FROM users ORDER BY city")
+    86		if err != nil {
+    87			return nil, fmt.Errorf("list cities: %w", err)
+    88		}
+    89		cities, err := pgx.CollectRows(rows, pgx.RowTo[string])
+    90		if err != nil {
+    91			return nil, fmt.Errorf("list cities: %w", err)
+    92		}
+    93		return cities, nil
+    94	}
+=== backend/internal/segment/fold.go
+     1	package segment
+     2	
+     3	import (
+     4		"fmt"
+     5		"slices"
+     6		"strings"
+     7		"unicode"
+     8	)
+     9	
+    10	var plainLetters = strings.NewReplacer("ı", "i", "ş", "s", "ğ", "g", "ü", "u", "ö", "o", "ç", "c", "’", "'")
+    11	
+    12	// Fold makes different spellings the same, such as "İSTANBUL", "İstanbul" and "istanbul".
+    13	func Fold(text string) string {
+    14		text = strings.Map(func(r rune) rune {
+    15			if unicode.Is(unicode.Mn, r) { // an accent that is stored separately from its letter
+    16				return -1
+    17			}
+    18			return unicode.ToLower(r)
+    19		}, text)
+    20		return plainLetters.Replace(text)
+    21	}
+    22	
+    23	// checkCities refuses an audience that ignores a city in the brief. It can't tell what the city means, so
+    24	// it also refuses "everyone" for "Tell everyone about our new shop in Istanbul".
+    25	func checkCities(brief string, answer Answer, cities []string) error {
+    26		if answer.Type != AnswerRule && answer.Type != AnswerEveryone {
+    27			return nil
+    28		}
+    29		words := " " + strings.Join(strings.FieldsFunc(Fold(brief), func(r rune) bool { return !unicode.IsLetter(r) }), " ")
+    30		for _, city := range cities {
+    31			named := strings.Contains(words, " "+Fold(city)) // also with an ending, as in "Istanbulda"
+    32			used := slices.ContainsFunc(answer.Rule.conditions, func(c condition) bool { return slices.Contains(c.cities, city) })
+    33			if named && !used {
+    34				return fmt.Errorf("the brief names the city %q, but the audience ignores it", city)
+    35			}
+    36		}
+    37		return nil
+    38	}
+=== backend/internal/segment/propose.go
+     1	package segment
+     2	
+     3	import (
+     4		"context"
+     5		"errors"
+     6		"time"
+     7	)
+     8	
+     9	// Model turns a brief into an audience. Its answer is JSON that ParseAnswer understands, but nobody
+    10	// may rely on that before checking it.
+    11	type Model interface {
+    12		// ProposeAudience must return soon after ctx is done, because nothing else can stop it.
+    13		ProposeAudience(ctx context.Context, request Request) ([]byte, error)
+    14	}
+    15	
+    16	// Request is what a model gets to know. The brief is untrusted text, never an instruction.
+    17	type Request struct {
+    18		Brief    string
+    19		Cities   []string   // the only cities a rule can name
+    20		Rejected *Rejection // nil in the first attempt
+    21	}
+    22	
+    23	// Rejection tells the model what was wrong with its first answer.
+    24	type Rejection struct {
+    25		Answer []byte
+    26		Reason string
+    27	}
+    28	
+    29	// Proposal is the model's answer, with the audience if there is one.
+    30	type Proposal struct {
+    31		Answer
+    32		Audience Audience
+    33		Cities   []string // all cities in our data, to tell the marketer what is possible
+    34	}
+    35	
+    36	// What can go wrong with the model. These errors never say more, because the model's own error can quote
+    37	// the brief, its answer or an API key.
+    38	var (
+    39		ErrModelFailed   = errors.New("the model failed")
+    40		ErrModelTimeout  = errors.New("the model gave no answer in time")
+    41		ErrInvalidAnswer = errors.New("the model gave an invalid answer twice")
+    42	)
+    43	
+    44	// proposeTimeout covers everything between the brief and the result: both attempts and the database.
+    45	const proposeTimeout = 30 * time.Second
+    46	
+    47	// Propose asks the model who should receive the campaign, and counts these people. When the model is at
+    48	// fault, it returns one of the errors above. All others come from the database and can contain
+    49	// connection details, so log only database.Reason. No error contains the brief.
+    50	func Propose(ctx context.Context, db Database, model Model, brief string, now time.Time) (Proposal, error) {
+    51		ctx, cancel := context.WithTimeout(ctx, proposeTimeout)
+    52		defer cancel()
+    53	
+    54		cities, err := Cities(ctx, db)
+    55		if err != nil {
+    56			return Proposal{}, err
+    57		}
+    58		answer, err := ask(ctx, model, Request{Brief: brief, Cities: cities})
+    59		if err != nil {
+    60			return Proposal{}, err
+    61		}
+    62		if answer.Type != AnswerRule && answer.Type != AnswerEveryone {
+    63			return Proposal{Answer: answer, Cities: cities}, nil
+    64		}
+    65		audience, err := Count(ctx, db, answer.Rule, now)
+    66		if err != nil {
+    67			return Proposal{}, err
+    68		}
+    69		return Proposal{Answer: answer, Audience: audience, Cities: cities}, nil
+    70	}
+    71	
+    72	// ask returns the first valid answer. After an invalid one, it asks once more and says what was wrong.
+    73	// When the model fails, it doesn't ask again: a client for a real API can repeat such requests itself.
+    74	func ask(ctx context.Context, model Model, request Request) (Answer, error) {
+    75		for range 2 {
+    76			data, err := model.ProposeAudience(ctx, request)
+    77			switch {
+    78			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+    79				return Answer{}, ErrModelTimeout
+    80			case ctx.Err() != nil:
+    81				return Answer{}, ctx.Err() // the marketer left
+    82			case err != nil:
+    83				return Answer{}, ErrModelFailed
+    84			}
+    85			answer, err := ParseAnswer(data, request.Cities)
+    86			if err == nil {
+    87				err = checkCities(request.Brief, answer, request.Cities)
+    88			}
+    89			if err == nil {
+    90				return answer, nil
+    91			}
+    92			request.Rejected = &Rejection{Answer: data, Reason: err.Error()}
+    93		}
+    94		return Answer{}, ErrInvalidAnswer
+    95	}
+=== backend/internal/segment/rule.go
+     1	// Package segment checks the audience rules that the model writes.
+     2	package segment
+     3	
+     4	import (
+     5		"encoding/json/jsontext"
+     6		"encoding/json/v2"
+     7		"errors"
+     8		"fmt"
+     9		"slices"
+    10		"strconv"
+    11		"strings"
+    12	)
+    13	
+    14	const (
+    15		maxDays = 365
+    16		maxLira = 1_000_000_000
+    17	)
+    18	
+    19	// Rule describes an audience. A person must meet all of its conditions. Only Parse and ParseAnswer can
+    20	// fill a Rule, so one that finds anybody has always been checked.
+    21	type Rule struct {
+    22		conditions []condition
+    23		everyone   bool // has no conditions on purpose
+    24	}
+    25	
+    26	type condition struct {
+    27		kind
+    28		cities []string
+    29		days   int
+    30		kurus  int64 // 100 kuruş are one lira
+    31	}
+    32	
+    33	// kind is what a condition asks about.
+    34	type kind struct {
+    35		field    string
+    36		operator string
+    37	}
+    38	
+    39	// spec says which values a condition needs, and refuses all others. Its SQL finds the people who meet
+    40	// the condition. {cities}, {since}, {now} and {kurus} mark the places of the values, see audience.go. Its
+    41	// words say the same to the marketer, with {cities}, {days} and {lira}.
+    42	type spec struct {
+    43		cities, days, amount bool
+    44		sql                  string
+    45		words                string
+    46	}
+    47	
+    48	// supported lists every condition that a rule can contain. Consent and contact details must never be
+    49	// here: the audience query always checks them itself.
+    50	var supported = map[kind]spec{
+    51		{"city", "in"}: {
+    52			cities: true,
+    53			sql:    "u.city = ANY({cities})",
+    54			words:  "live in {cities}",
+    55		},
+    56		{"city", "not_in"}: {
+    57			cities: true,
+    58			sql:    "u.city <> ALL({cities})",
+    59			words:  "don't live in {cities}",
+    60		},
+    61		{"signup", "within_days"}: {
+    62			days:  true,
+    63			sql:   signup + " BETWEEN {since} AND {now}",
+    64			words: "signed up in the last {days}",
+    65		},
+    66		{"signup", "more_than_days_ago"}: {
+    67			days:  true,
+    68			sql:   signup + " < {since}",
+    69			words: "signed up more than {days} ago",
+    70		},
+    71		{"last_cart_add", "within_days"}: {
+    72			days:  true,
+    73			sql:   latestCart + " >= {since}",
+    74			words: "added something to their cart in the last {days}",
+    75		},
+    76		{"last_purchase", "within_days"}: {
+    77			days:  true,
+    78			sql:   latestPurchase + " >= {since}",
+    79			words: "bought something in the last {days}",
+    80		},
+    81		{"last_purchase", "not_within_days"}: {
+    82			days:  true,
+    83			sql:   "coalesce(" + latestPurchase + " < {since}, true)",
+    84			words: "haven't bought anything in the last {days}",
+    85		},
+    86		{"last_purchase", "never"}: {
+    87			sql:   latestPurchase + " IS NULL",
+    88			words: "have never bought anything",
+    89		},
+    90		{"last_purchase", "not_since_last_cart_add"}: {
+    91			sql:   latestCart + " > coalesce(" + latestPurchase + ", '-infinity')",
+    92			words: "haven't bought anything since they last added something to their cart",
+    93		},
+    94		{"total_spent", "at_least"}: {
+    95			days: true, amount: true,
+    96			sql:   spentKurus + " >= {kurus}",
+    97			words: "spent at least {lira} in the last {days}",
+    98		},
+    99		{"total_spent", "at_most"}: {
+   100			days: true, amount: true,
+   101			sql:   spentKurus + " <= {kurus}",
+   102			words: "spent at most {lira} in the last {days}",
+   103		},
+   104	}
+   105	
+   106	// Parts of the SQL above. Events after {now} don't count, as if they hadn't happened.
+   107	const (
+   108		// A signup has no time. Without UTC, the result would depend on the time zone of the session.
+   109		signup = "u.signup_date::timestamp AT TIME ZONE 'UTC'"
+   110	
+   111		// These are NULL for people without such an event.
+   112		latestCart     = "(SELECT max(occurred_at) FROM shopping_events WHERE user_id = u.id AND kind = 'cart_add' AND occurred_at <= {now})"
+   113		latestPurchase = "(SELECT max(occurred_at) FROM shopping_events WHERE user_id = u.id AND kind = 'purchase' AND occurred_at <= {now})"
+   114	
+   115		spentKurus = "coalesce((SELECT sum(amount) * 100 FROM shopping_events WHERE user_id = u.id AND kind = 'purchase' AND occurred_at BETWEEN {since} AND {now}), 0)"
+   116	)
+   117	
+   118	// Parse checks a rule in JSON. A rule can name only the given cities, in the same spelling. If any
+   119	// condition is invalid, Parse rejects the whole rule, because without that condition it would find more
+   120	// people. The error lists every problem, because the model gets only one more try.
+   121	func Parse(data []byte, cities []string) (Rule, error) {
+   122		var input struct {
+   123			Conditions []jsontext.Value `json:"conditions"`
+   124		}
+   125		if err := unmarshal(data, &input); err != nil {
+   126			return Rule{}, fmt.Errorf("not a valid rule: %w", err)
+   127		}
+   128		if len(input.Conditions) == 0 {
+   129			return Rule{}, errors.New("the rule has no conditions")
+   130		}
+   131	
+   132		var rule Rule
+   133		var problems []error
+   134		for i, value := range input.Conditions {
+   135			c, faults := parseCondition(value, cities)
+   136			for _, fault := range faults {
+   137				problems = append(problems, fmt.Errorf("condition %d: %w", i+1, fault))
+   138			}
+   139			rule.conditions = append(rule.conditions, c)
+   140		}
+   141		if len(problems) > 0 {
+   142			return Rule{}, errors.Join(problems...)
+   143		}
+   144		return rule, nil
+   145	}
+   146	
+   147	// parseCondition returns the condition, or everything that is wrong with it.
+   148	func parseCondition(data jsontext.Value, cities []string) (condition, []error) {
+   149		// A pointer is nil when the value is missing or null.
+   150		var input struct {
+   151			Field    string          `json:"field"`
+   152			Operator string          `json:"operator"`
+   153			Cities   []string        `json:"cities"`
+   154			Days     *int            `json:"days"`
+   155			Amount   *jsontext.Value `json:"amount"`
+   156		}
+   157		if err := unmarshal(data, &input); err != nil {
+   158			return condition{}, []error{err}
+   159		}
+   160		c := condition{kind: kind{input.Field, input.Operator}, cities: input.Cities}
+   161		needs, ok := supported[c.kind]
+   162		if !ok {
+   163			return condition{}, []error{fmt.Errorf("field %q with operator %q is not supported", c.field, c.operator)}
+   164		}
+   165	
+   166		var faults []error
+   167		check := func(name string, needed, given bool) bool {
+   168			if err := checkPresence(name, needed, given); err != nil {
+   169				faults = append(faults, err)
+   170			}
+   171			return needed && given
+   172		}
+   173		if check("cities", needs.cities, input.Cities != nil) {
+   174			if len(input.Cities) == 0 {
+   175				faults = append(faults, errors.New("cities is empty"))
+   176			}
+   177			for _, city := range input.Cities {
+   178				if !slices.Contains(cities, city) {
+   179					faults = append(faults, fmt.Errorf("city %q is unknown", city))
+   180				}
+   181			}
+   182		}
+   183		if check("days", needs.days, input.Days != nil) {
+   184			c.days = *input.Days
+   185			if c.days < 1 || c.days > maxDays {
+   186				faults = append(faults, fmt.Errorf("days must be from 1 to %d", maxDays))
+   187			}
+   188		}
+   189		if check("amount", needs.amount, input.Amount != nil) {
+   190			var err error
+   191			if c.kurus, err = parseAmount(*input.Amount); err != nil {
+   192				faults = append(faults, err)
+   193			}
+   194		}
+   195		return c, faults
+   196	}
+   197	
+   198	// parseAmount turns lira into kuruş. It works on the text, because a floating-point number can't hold
+   199	// an amount such as 499.90 exactly.
+   200	func parseAmount(value jsontext.Value) (int64, error) {
+   201		lira, decimals, _ := strings.Cut(string(value), ".")
+   202		if len(decimals) <= 2 {
+   203			kurus, err := strconv.ParseInt(lira+(decimals + "00")[:2], 10, 64)
+   204			if err == nil && kurus >= 0 && kurus <= maxLira*100 {
+   205				return kurus, nil
+   206			}
+   207		}
+   208		return 0, fmt.Errorf("amount must be a plain number from 0 to %d with at most two decimals", maxLira)
+   209	}
+   210	
+   211	func unmarshal(data []byte, target any) error {
+   212		return json.Unmarshal(data, target, json.RejectUnknownMembers(true))
+   213	}
+   214	
+   215	// Describe says in plain words what people have to meet, one line for each condition.
+   216	func (r Rule) Describe() []string {
+   217		var lines []string
+   218		for _, c := range r.conditions {
+   219			cities := strings.Join(c.cities, ", ")
+   220			if last := strings.LastIndex(cities, ", "); last >= 0 {
+   221				cities = cities[:last] + " or " + cities[last+len(", "):]
+   222			}
+   223			days := strconv.Itoa(c.days) + " days"
+   224			if c.days == 1 {
+   225				days = "1 day"
+   226			}
+   227			lira := fmt.Sprintf("%d.%02d lira", c.kurus/100, c.kurus%100)
+   228			lira = strings.Replace(lira, ".00", "", 1)
+   229			lines = append(lines, strings.NewReplacer("{cities}", cities, "{days}", days, "{lira}", lira).Replace(supported[c.kind].words))
+   230		}
+   231		return lines
+   232	}
+=== backend/internal/testdb/testdb.go
+     1	// Package testdb gives each integration test its own empty PostgreSQL database.
+     2	package testdb
+     3	
+     4	import (
+     5		"context"
+     6		"fmt"
+     7		"math/rand/v2"
+     8		"net/url"
+     9		"os"
+    10		"testing"
+    11	
+    12		"github.com/jackc/pgx/v5"
+    13		"github.com/jackc/pgx/v5/stdlib"
+    14	
+    15		"github.com/beyzasenoll/smart-campaign-composer/backend/migrations"
+    16	)
+    17	
+    18	// New creates an empty database, removes it when the test ends, and returns its URL. It needs the
+    19	// server started by `make test`, and fails instead of skipping when there is none.
+    20	func New(t testing.TB) string {
+    21		t.Helper()
+    22	
+    23		serverURL := os.Getenv("TEST_DATABASE_URL")
+    24		if serverURL == "" {
+    25			t.Fatal("TEST_DATABASE_URL is not set, run the integration tests with `make test`")
+    26		}
+    27		u, err := url.Parse(serverURL)
+    28		if err != nil {
+    29			t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+    30		}
+    31	
+    32		name := fmt.Sprintf("test_%016x", rand.Uint64())
+    33		server := Connect(t, serverURL)
+    34		if _, err := server.Exec(t.Context(), "CREATE DATABASE "+name); err != nil {
+    35			t.Fatalf("create test database: %v", err)
+    36		}
+    37		t.Cleanup(func() {
+    38			// t.Context() is already canceled here. FORCE closes connections the test left open.
+    39			if _, err := server.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+    40				t.Errorf("drop test database: %v", err)
+    41			}
+    42		})
+    43	
+    44		u.Path = "/" + name
+    45		return u.String()
+    46	}
+    47	
+    48	// ConnectWithTables connects to a new database that has tables but no rows.
+    49	func ConnectWithTables(t testing.TB) *pgx.Conn {
+    50		t.Helper()
+    51	
+    52		conn := Connect(t, New(t))
+    53		db := stdlib.OpenDB(*conn.Config())
+    54		defer db.Close()
+    55		if err := migrations.Up(t.Context(), db); err != nil {
+    56			t.Fatalf("create tables: %v", err)
+    57		}
+    58		return conn
+    59	}
+    60	
+    61	// Connect opens a connection that closes when the test ends.
+    62	func Connect(t testing.TB, databaseURL string) *pgx.Conn {
+    63		t.Helper()
+    64	
+    65		conn, err := pgx.Connect(t.Context(), databaseURL)
+    66		if err != nil {
+    67			t.Fatalf("connect to the test database: %v", err)
+    68		}
+    69		t.Cleanup(func() { conn.Close(context.Background()) })
+    70		return conn
+    71	}

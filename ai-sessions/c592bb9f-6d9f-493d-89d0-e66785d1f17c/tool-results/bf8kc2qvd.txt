@@ -1,0 +1,740 @@
+package segment
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Audience says how many people a rule finds, and how many of them we can reach. Someone is reachable
+// on a channel if they agreed to it and we have their phone number or email address.
+type Audience struct {
+	Matching  int
+	Reachable int // on at least one channel
+	BySMS     int
+	ByEmail   int
+}
+
+// Database is a connection, a pool or a transaction.
+type Database interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// Count finds the people who meet all conditions of the rule at the given time.
+func Count(ctx context.Context, db Database, rule Rule, now time.Time) (Audience, error) {
+	if len(rule.conditions) == 0 && !rule.everyone {
+		return Audience{}, errors.New("count audience: the rule is empty")
+	}
+	where, args := buildWhere(rule, now)
+	sql := `
+		SELECT count(*),
+		       count(*) FILTER (WHERE sms OR email),
+		       count(*) FILTER (WHERE sms),
+		       count(*) FILTER (WHERE email)
+		FROM (
+			SELECT u.sms_consent AND u.phone IS NOT NULL AS sms,
+			       u.email_consent AND u.email IS NOT NULL AS email
+			FROM users u
+			WHERE ` + where + `
+		) AS matching`
+	var a Audience
+	if err := db.QueryRow(ctx, sql, args...).Scan(&a.Matching, &a.Reachable, &a.BySMS, &a.ByEmail); err != nil {
+		return Audience{}, fmt.Errorf("count audience: %w", err)
+	}
+	return a, nil
+}
+
+// buildWhere joins the SQL of all conditions. The text consists only of our own SQL and numbered
+// parameters such as $1. Every value goes into args, which PostgreSQL receives separately.
+func buildWhere(rule Rule, now time.Time) (string, []any) {
+	if rule.everyone {
+		return "true", nil
+	}
+	var parts []string
+	var args []any
+	for _, c := range rule.conditions {
+		sql := supported[c.kind].sql
+		for _, value := range []struct {
+			place string
+			value any
+		}{
+			{"{cities}", c.cities},
+			{"{since}", now.Add(-time.Duration(c.days) * 24 * time.Hour)},
+			{"{now}", now},
+			{"{kurus}", c.kurus},
+		} {
+			// PostgreSQL refuses parameters that the query doesn't use.
+			if strings.Contains(sql, value.place) {
+				args = append(args, value.value)
+				sql = strings.ReplaceAll(sql, value.place, "$"+strconv.Itoa(len(args)))
+			}
+		}
+		parts = append(parts, sql)
+	}
+	return strings.Join(parts, " AND "), args
+}
+
+// Cities returns the cities in our data. A rule can name only these.
+func Cities(ctx context.Context, db Database) ([]string, error) {
+	rows, err := db.Query(ctx, "SELECT DISTINCT city FROM users ORDER BY city")
+	if err != nil {
+		return nil, fmt.Errorf("list cities: %w", err)
+	}
+	cities, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list cities: %w", err)
+	}
+	return cities, nil
+}
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
+)
+
+// Nothing listens on port 1, so this database is always down.
+const downURL = "postgres://planted-user:planted-password@127.0.0.1:1/planted-db"
+
+func TestHealthzWhileDatabaseIsDown(t *testing.T) {
+	t.Parallel()
+
+	handler, _ := newHandler(t, downURL)
+	checkResponse(t, get(handler, "/healthz"), http.StatusOK, `{"status":"ok"}`)
+}
+
+func TestReadyzWhileDatabaseIsDown(t *testing.T) {
+	t.Parallel()
+
+	handler, log := newHandler(t, downURL)
+	checkResponse(t, get(handler, "/readyz"), http.StatusServiceUnavailable, `{"status":"unavailable"}`)
+	checkLog(t, log, "connection refused")
+}
+
+// A browser that leaves the page cancels its request. That says nothing about the database.
+func TestReadyzCanceledByClient(t *testing.T) {
+	t.Parallel()
+
+	handler, log := newHandler(t, downURL)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/readyz", nil))
+
+	if log.Len() > 0 {
+		t.Errorf("log = %q, want nothing", log)
+	}
+}
+
+func TestUnsupportedRequests(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		want   int
+	}{
+		{name: "writing to healthz", method: http.MethodPost, path: "/healthz", want: http.StatusMethodNotAllowed},
+		{name: "writing to readyz", method: http.MethodPost, path: "/readyz", want: http.StatusMethodNotAllowed},
+		{name: "reading an audience", method: http.MethodGet, path: "/api/audience", want: http.StatusMethodNotAllowed},
+		{name: "unknown address", method: http.MethodGet, path: "/unknown", want: http.StatusNotFound},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			handler, _ := newHandler(t, downURL)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
+
+			if rec.Code != tt.want {
+				t.Errorf("%s %s: status = %d, want %d", tt.method, tt.path, rec.Code, tt.want)
+			}
+		})
+	}
+}
+
+// newHandler returns the API's handler for a database, and its log.
+func newHandler(t *testing.T, databaseURL string) (http.Handler, *bytes.Buffer) {
+	t.Helper()
+	return newHandlerForPool(newPool(t, databaseURL))
+}
+
+func newHandlerForPool(db *pgxpool.Pool) (http.Handler, *bytes.Buffer) {
+	return newHandlerForPoolAndModel(db, nil)
+}
+
+func newHandlerWithModel(t *testing.T, databaseURL string, model segment.Model) (http.Handler, *bytes.Buffer) {
+	t.Helper()
+	return newHandlerForPoolAndModel(newPool(t, databaseURL), model)
+}
+
+func newHandlerForPoolAndModel(db *pgxpool.Pool, model segment.Model) (http.Handler, *bytes.Buffer) {
+	var log bytes.Buffer
+	return api.NewHandler(db, model, slog.New(slog.NewTextHandler(&log, nil))), &log
+}
+
+func newPool(t *testing.T, databaseURL string) *pgxpool.Pool {
+	t.Helper()
+	config, err := database.ParseURL(databaseURL) // as in the real program
+	if err != nil {
+		t.Fatalf("parse database URL: %v", err)
+	}
+	db, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("create connection pool: %v", err)
+	}
+	t.Cleanup(db.Close)
+	return db
+}
+
+func get(handler http.Handler, path string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	return rec
+}
+
+func checkResponse(t *testing.T, rec *httptest.ResponseRecorder, wantStatus int, wantBody string) {
+	t.Helper()
+	if rec.Code != wantStatus {
+		t.Errorf("status = %d, want %d", rec.Code, wantStatus)
+	}
+	if got, want := rec.Header().Get("Content-Type"), "application/json"; got != want {
+		t.Errorf("Content-Type = %q, want %q", got, want)
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != wantBody {
+		t.Errorf("body = %q, want %q", got, wantBody)
+	}
+}
+
+// checkLog checks that the log gives the reason but no connection details.
+func checkLog(t *testing.T, log *bytes.Buffer, reason string) {
+	t.Helper()
+	if !strings.Contains(log.String(), reason) {
+		t.Errorf("log = %q, want it to contain %q", log, reason)
+	}
+	for _, secret := range []string{"planted", "127.0.0.1"} {
+		if strings.Contains(log.String(), secret) {
+			t.Errorf("log contains connection details (%s): %q", secret, log)
+		}
+	}
+}
+package api_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
+)
+
+// fakeModel gives the same answer to every brief.
+type fakeModel struct {
+	answer string
+	err    error
+	asked  int
+}
+
+func (m *fakeModel) ProposeAudience(context.Context, segment.Request) ([]byte, error) {
+	m.asked++
+	return []byte(m.answer), m.err
+}
+
+func TestAudienceRefusesRequest(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		body       string
+		wantStatus int
+		want       string
+	}{
+		{"empty brief", `{"brief":""}`, http.StatusBadRequest, "brief_empty"},
+		{"blank brief", `{"brief":" \n\t"}`, http.StatusBadRequest, "brief_empty"},
+		{"no brief", `{}`, http.StatusBadRequest, "brief_empty"},
+		{"2,001 characters", `{"brief":"` + strings.Repeat("a", 2001) + `"}`, http.StatusBadRequest, "brief_too_long"},
+		{"2,001 characters with two bytes", `{"brief":"` + strings.Repeat("ş", 2001) + `"}`, http.StatusBadRequest, "brief_too_long"},
+		{"huge brief", `{"brief":"` + strings.Repeat("a", 1_000_000) + `"}`, http.StatusBadRequest, "brief_too_long"},
+		{"not JSON", `brief=Hello`, http.StatusBadRequest, "invalid_request"},
+		{"no body", ``, http.StatusBadRequest, "invalid_request"},
+		{"brief isn't text", `{"brief":["Hello"]}`, http.StatusBadRequest, "invalid_request"},
+		{"unknown value", `{"brief":"Hello","approved":true}`, http.StatusBadRequest, "invalid_request"},
+		{"text after the JSON", `{"brief":"Hello"} Hello`, http.StatusBadRequest, "invalid_request"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			model := &fakeModel{answer: `{"answer":"everyone"}`}
+			handler, log := newHandlerWithModel(t, downURL, model)
+			checkResponse(t, postAudience(handler, tt.body), tt.wantStatus, `{"error":"`+tt.want+`"}`)
+			if model.asked > 0 {
+				t.Error("the model was asked")
+			}
+			if log.Len() > 0 {
+				t.Errorf("log = %q, want nothing, because the brief is at fault", log)
+			}
+		})
+	}
+}
+
+func TestAudienceWhileDatabaseIsDown(t *testing.T) {
+	t.Parallel()
+
+	// The longest brief that is allowed. If it were refused, the database wouldn't matter. Written this
+	// way, each character takes the most space that JSON allows.
+	for name, brief := range map[string]string{
+		"short": "secret shoppers", "2,000 characters": strings.Repeat("ş", 2000), "2,000 long characters": strings.Repeat(`\ud83d\ude42`, 2000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			model := &fakeModel{err: errors.New("must not be asked")}
+			handler, log := newHandlerWithModel(t, downURL, model)
+			checkResponse(t, postAudience(handler, `{"brief":"`+brief+`"}`), http.StatusServiceUnavailable, `{"error":"database_unavailable"}`)
+			checkLog(t, log, "connection refused")
+			if strings.Contains(log.String(), "secret") {
+				t.Errorf("log = %q, which contains the brief", log)
+			}
+		})
+	}
+}
+
+// A marketer who leaves the page cancels the request. Nothing is broken then.
+func TestAudienceCanceledByClient(t *testing.T) {
+	t.Parallel()
+
+	handler, log := newHandlerWithModel(t, downURL, &fakeModel{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	handler.ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/audience", strings.NewReader(`{"brief":"Hello"}`)))
+	if log.Len() > 0 {
+		t.Errorf("log = %q, want nothing", log)
+	}
+}
+
+func postAudience(handler http.Handler, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/audience", strings.NewReader(body)))
+	return rec
+}
+package main
+
+import (
+	"bufio"
+	"context"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Nothing listens on port 1, so this database is always down.
+const downURL = "postgres://planted-user:planted-password@127.0.0.1:1/planted-db"
+
+// TestMain lets a test start this test program again as the real API.
+func TestMain(m *testing.M) {
+	if os.Getenv("RUN_AS_API") == "1" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// env returns a getenv function that only knows API_ADDR.
+func env(addr string) func(string) string {
+	return func(key string) string {
+		if key == "API_ADDR" {
+			return addr
+		}
+		return ""
+	}
+}
+
+func TestProgramStartsWhileDatabaseIsDown(t *testing.T) {
+	t.Parallel()
+
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatalf("find the test program: %v", err)
+	}
+	// Stopping the program also ends the reads from its log below.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program)
+	// Port 0 lets the system pick a free port, which the program logs.
+	cmd.Env = append(os.Environ(), "RUN_AS_API=1", "API_ADDR=127.0.0.1:0", "DATABASE_URL="+downURL)
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatalf("read the log: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the API: %v", err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+
+	log := bufio.NewScanner(stderr)
+	log.Scan()
+	_, addr, found := strings.Cut(log.Text(), "addr=")
+	if !found {
+		t.Fatalf("first log line = %q, want the address of the API", log.Text())
+	}
+
+	client := http.Client{Timeout: 2 * time.Second}
+	for path, want := range map[string]int{
+		"/healthz": http.StatusOK,
+		"/readyz":  http.StatusServiceUnavailable,
+	} {
+		resp, err := client.Get("http://" + addr + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("GET %s: status = %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+
+	log.Scan()
+	if !strings.Contains(log.Text(), "connection refused") {
+		t.Errorf("second log line = %q, want the reason", log.Text())
+	}
+	if strings.Contains(log.Text(), "planted") {
+		t.Errorf("log contains connection details: %q", log.Text())
+	}
+}
+
+func TestRunNeedsDatabaseURL(t *testing.T) {
+	t.Parallel()
+
+	err := run(env("127.0.0.1:0"))
+	if err == nil || err.Error() != "DATABASE_URL is not set" {
+		t.Errorf("error = %v, want DATABASE_URL is not set", err)
+	}
+}
+
+func TestListenErrors(t *testing.T) {
+	t.Parallel()
+
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("occupy an address: %v", err)
+	}
+	t.Cleanup(func() { occupied.Close() })
+	occupiedAddr := occupied.Addr().String()
+
+	tests := []struct {
+		name    string
+		addr    string
+		wantErr string
+	}{
+		{name: "address already in use", addr: occupiedAddr, wantErr: occupiedAddr},
+		{name: "address not set", addr: "", wantErr: "API_ADDR"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ln, err := listen(env(tt.addr))
+			if err == nil {
+				ln.Close()
+				t.Fatalf("listen succeeded on %s, want an error", ln.Addr())
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("error = %q, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+// Package database reads the database address and describes connection problems without revealing
+// it. The errors from pgx name the user, database and address, and don't always hide the password.
+package database
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// connectTimeout limits one attempt to connect. Without it, pgxpool waits up to two minutes, and
+// attempts that hang fill the pool even after the database is back.
+const connectTimeout = 2 * time.Second
+
+// ParseURL reads the value of DATABASE_URL. A connect_timeout in the URL replaces the default.
+func ParseURL(url string) (*pgxpool.Config, error) {
+	if url == "" {
+		return nil, errors.New("DATABASE_URL is not set")
+	}
+	config, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, errors.New("DATABASE_URL is not a valid PostgreSQL URL")
+	}
+	if config.ConnConfig.ConnectTimeout == 0 {
+		config.ConnConfig.ConnectTimeout = connectTimeout
+	}
+	return config, nil
+}
+
+// Reason describes why the database can't be used, without connection details.
+func Reason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "no answer in time"
+	}
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
+		// The message can contain the user or the database, the code can't.
+		return fmt.Sprintf("PostgreSQL error (SQLSTATE %s)", pgErr.Code)
+	}
+	if _, ok := errors.AsType[*net.DNSError](err); ok {
+		return "host name not found"
+	}
+	if errno, ok := errors.AsType[syscall.Errno](err); ok {
+		return errno.Error() // such as "connection refused"
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "connection closed"
+	}
+	return "connection failed"
+}
+
+// SafeError hides connection details in connection errors and returns other errors unchanged.
+func SafeError(err error) error {
+	_, connecting := errors.AsType[*pgconn.ConnectError](err)
+	_, connected := errors.AsType[*net.OpError](err)
+	if connecting || connected {
+		return fmt.Errorf("connect to the database: %s", Reason(err))
+	}
+	return err
+}
+package llm_test
+
+import (
+	"encoding/json/v2"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/llm"
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
+)
+
+const (
+	exampleBrief = "Remind shoppers in Istanbul who left items in their basket in the last 30 days without buying. " +
+		"Offer 30% off, and sound friendly and brief."
+	turkishBrief = "İstanbul'da oturan ve son 30 gün içinde sepetine ürün koyup satın almayan müşterilere %30 indirimi " +
+		"hatırlat. Kısa ve sıcak bir dille yaz."
+
+	inIstanbul = `{"field":"city","operator":"in","cities":["Istanbul"]}`
+	recentCart = `{"field":"last_cart_add","operator":"within_days","days":30}`
+	notSince   = `{"field":"last_purchase","operator":"not_since_last_cart_add"}`
+	never      = `{"field":"last_purchase","operator":"never"}`
+	everyone   = `{"answer":"everyone"}`
+	noAudience = `{"answer":"no_audience"}`
+)
+
+var cities = []string{"Ankara", "Eskisehir", "Istanbul", "Izmir"}
+
+func TestMockUnderstandsConditions(t *testing.T) {
+	t.Parallel()
+
+	days := func(field, operator string, days int) string {
+		return fmt.Sprintf(`{"field":%q,"operator":%q,"days":%d}`, field, operator, days)
+	}
+	spent := func(operator, amount string, days int) string {
+		return fmt.Sprintf(`{"field":"total_spent","operator":%q,"days":%d,"amount":%s}`, operator, days, amount)
+	}
+	in := func(operator, cities string) string {
+		return fmt.Sprintf(`{"field":"city","operator":%q,"cities":[%s]}`, operator, cities)
+	}
+	tests := []struct {
+		brief string
+		want  []string
+	}{
+		{"Remind customers in Istanbul.", []string{inIstanbul}},
+		{"Remind customers who live in Istanbul.", []string{inIstanbul}},
+		{"Remind people from Istanbul.", []string{inIstanbul}},
+		{"30% off for customers in Istanbul", []string{inIstanbul}},
+		{"remind all customers in ISTANBUL", []string{inIstanbul}},
+		{"Remind everyone in İstanbul!", []string{inIstanbul}},
+		{"Remind shoppers in I\u0307stanbul", []string{inIstanbul}},
+		{"Remind customers in Eskişehir.", []string{in("in", `"Eskisehir"`)}},
+		{"Remind customers in Istanbul or Ankara.", []string{in("in", `"Istanbul","Ankara"`)}},
+		{"Remind customers in Istanbul, Ankara and Izmir.", []string{in("in", `"Istanbul","Ankara","Izmir"`)}},
+		{"Remind customers in Istanbul or in Ankara.", []string{in("in", `"Istanbul","Ankara"`)}},
+		{"Remind people who are not in Istanbul.", []string{in("not_in", `"Istanbul"`)}},
+		{"Remind people who don’t live in Istanbul or Ankara.", []string{in("not_in", `"Istanbul","Ankara"`)}},
+		{"Remind customers outside Istanbul.", []string{in("not_in", `"Istanbul"`)}},
+		{"Remind customers outside Istanbul and Ankara.", []string{in("not_in", `"Istanbul","Ankara"`)}},
+		{"Remind everyone from Istanbul or Ankara.", []string{in("in", `"Istanbul","Ankara"`)}},
+		{"Remind all customers, but not in Istanbul or Ankara.", []string{in("not_in", `"Istanbul","Ankara"`)}},
+		{"Remind customers in Istanbul or Izmir, but not in Ankara.", []string{in("in", `"Istanbul","Izmir"`), in("not_in", `"Ankara"`)}},
+		{"Remind customers in Istanbul and not in Ankara or Izmir.", []string{in("in", `"Istanbul"`), in("not_in", `"Ankara","Izmir"`)}},
+
+		{"Tell customers who signed up in the last 7 days.", []string{days("signup", "within_days", 7)}},
+		{"Tell people who joined within the past 2 weeks.", []string{days("signup", "within_days", 14)}},
+		{"Tell customers who signed up more than 90 days ago.", []string{days("signup", "more_than_days_ago", 90)}},
+		{"Tell customers who registered over 90 days ago.", []string{days("signup", "more_than_days_ago", 90)}},
+
+		{"Remind customers who left items in their basket in the last 10 days.", []string{days("last_cart_add", "within_days", 10)}},
+		{"Remind customers who added something to their cart in the past 10 days.", []string{days("last_cart_add", "within_days", 10)}},
+
+		{"Tell customers who bought something in the last 10 days.", []string{days("last_purchase", "within_days", 10)}},
+		{"Tell customers who have placed an order in the last 10 days.", []string{days("last_purchase", "within_days", 10)}},
+		{"Tell customers who haven't bought anything in the last 60 days.", []string{days("last_purchase", "not_within_days", 60)}},
+		{"Tell customers with no purchases in the last 60 days.", []string{days("last_purchase", "not_within_days", 60)}},
+		{"Tell customers who never bought anything in the last 60 days.", []string{days("last_purchase", "not_within_days", 60)}},
+		{"Tell customers who have never bought anything.", []string{never}},
+		{"Tell customers who never placed an order.", []string{never}},
+backend/internal/llm/mock.go:25:func (Mock) ProposeAudience(_ context.Context, request segment.Request) ([]byte, error) {
+backend/internal/llm/mock_test.go:30:func TestMockUnderstandsConditions(t *testing.T) {
+backend/internal/llm/mock_test.go:116:func TestMockGivesTheSameRuleForBothLanguages(t *testing.T) {
+backend/internal/llm/mock_test.go:149:func TestMockNamesWhatItCannotUse(t *testing.T) {
+backend/internal/llm/mock_test.go:223:func TestMockNeverTurnsAnExceptionAround(t *testing.T) {
+backend/internal/llm/mock_test.go:247:func TestMockNoticesEveryExtraWord(t *testing.T) {
+backend/internal/llm/mock_test.go:270:func TestMockTellsEveryoneFromNoAudience(t *testing.T) {
+backend/internal/llm/mock_test.go:295:func TestMockSurvivesInvalidText(t *testing.T) {
+backend/internal/llm/mock_test.go:305:func TestMockWithoutCities(t *testing.T) {
+backend/internal/llm/mock_test.go:318:func ask(t *testing.T, brief string) string {
+backend/internal/llm/mock_test.go:330:func ruleAnswer(conditions ...string) string {
+backend/internal/llm/mock_test.go:335:func unsupportedParts(t *testing.T, answer string) []string {
+backend/internal/llm/phrases.go:115:func cityPhrases(cities []string) []phrase {
+backend/internal/llm/phrases.go:167:func whole(pattern string) *regexp.Regexp {
+backend/internal/llm/phrases.go:176:func cartWithoutPurchase(g []string) []condition {
+backend/internal/llm/phrases.go:180:func within(field, number, unit string) condition {
+backend/internal/llm/phrases.go:184:func notWithin(field, number, unit string) condition {
+backend/internal/llm/phrases.go:188:func spent(operator string) func([]string) []condition {
+backend/internal/llm/phrases.go:195:func days(number, unit string) int {
+backend/internal/llm/phrases.go:209:func lira(number string) jsontext.Value {
+backend/internal/llm/phrases.go:226:func read(original string, cities []string) *brief {
+backend/internal/llm/phrases.go:259:func (b *brief) use(pattern *regexp.Regexp, accept func(place int, groups []string) bool) {
+backend/internal/llm/phrases.go:305:func (b *brief) add(place int, conditions []condition) bool {
+backend/internal/llm/phrases.go:328:func (b *brief) unused() []string {
+backend/internal/llm/words.go:20:func splitWords(brief string) []word {
+backend/internal/llm/words.go:41:func wordLength(text string) int {
+backend/internal/llm/words.go:58:func isWordRune(r rune) bool {
+backend/internal/seed/save.go:17:func Fill(ctx context.Context, conn *pgx.Conn, day time.Time) (bool, error) {
+backend/internal/seed/save.go:39:func copyUsers(ctx context.Context, tx pgx.Tx, users []User) error {
+backend/internal/seed/save.go:49:func copyEvents(ctx context.Context, tx pgx.Tx, events []Event) error {
+backend/internal/seed/save.go:61:func orNull(text string) any {
+backend/internal/seed/save_integration_test.go:16:func TestFillSavesEverything(t *testing.T) {
+backend/internal/seed/save_integration_test.go:39:func TestFillSavesContactDetails(t *testing.T) {
+backend/internal/seed/save_integration_test.go:71:func TestFillSameDayGivesSameRows(t *testing.T) {
+backend/internal/seed/save_integration_test.go:100:func TestFillLeavesExistingUsersAlone(t *testing.T) {
+backend/internal/seed/save_integration_test.go:126:func TestFillSavesAllOrNothing(t *testing.T) {
+backend/internal/seed/save_integration_test.go:148:func checkCounts(t *testing.T, conn *pgx.Conn, wantUsers, wantEvents int) {
+backend/internal/seed/save_integration_test.go:162:func queryTexts(t *testing.T, conn *pgx.Conn, query string) []string {
+backend/internal/seed/save_integration_test.go:168:func queryStructs[T any](t *testing.T, conn *pgx.Conn, query string) []T {
+backend/internal/seed/save_integration_test.go:173:func queryRows[T any](t *testing.T, conn *pgx.Conn, query string, read pgx.RowToFunc[T]) []T {
+backend/internal/seed/seed.go:58:func Generate(day time.Time) ([]User, []Event) {
+backend/internal/seed/seed.go:76:func (g *generator) addUser(id int64) {
+backend/internal/seed/seed.go:119:func (g *generator) addRecentCart(id int64, oldest int) time.Time {
+backend/internal/seed/seed.go:136:func (g *generator) addEvent(id int64, kind string, at time.Time) {
+backend/internal/seed/seed.go:147:func (g *generator) timeOn(daysAgo int) time.Time {
+backend/internal/seed/seed.go:151:func (g *generator) below(limit time.Duration) time.Duration {
+backend/internal/seed/seed.go:155:func (g *generator) city() string {
+backend/internal/seed/seed.go:162:func (g *generator) pick(from []string) string { return from[g.rand.IntN(len(from))] }
+backend/internal/seed/seed.go:164:func (g *generator) chance(share float64) bool { return g.rand.Float64() < share }
+backend/internal/seed/seed.go:167:func (g *generator) between(low, high int) int { return low + g.rand.IntN(high-low+1) }
+backend/internal/seed/seed_test.go:15:func TestGenerateUsers(t *testing.T) {
+backend/internal/seed/seed_test.go:46:func TestGenerateEventDates(t *testing.T) {
+backend/internal/seed/seed_test.go:68:func TestGenerateSpecialCases(t *testing.T) {
+backend/internal/seed/seed_test.go:111:func TestGenerateSafeContactDetails(t *testing.T) {
+backend/internal/seed/seed_test.go:139:func TestGenerateSameDay(t *testing.T) {
+backend/internal/seed/seed_test.go:163:func TestGenerateLaterDay(t *testing.T) {
+backend/internal/seed/seed_test.go:194:func checkSameData(t *testing.T, users, wantUsers []seed.User, events, wantEvents []seed.Event) {
+backend/internal/seed/seed_test.go:223:func TestGenerateSuitsExampleCampaign(t *testing.T) {
+backend/internal/testdb/proxy.go:25:func NewProxy(t testing.TB, databaseURL string) (*Proxy, string) {
+backend/internal/testdb/proxy.go:44:func (p *Proxy) Refuse() {
+backend/internal/testdb/proxy.go:58:func (p *Proxy) Accept() {
+backend/internal/testdb/proxy.go:64:func (p *Proxy) Freeze() {
+backend/internal/testdb/proxy.go:72:func (p *Proxy) Thaw() {
+backend/internal/testdb/proxy.go:83:func (p *Proxy) ThawNew() {
+backend/internal/testdb/proxy.go:90:func (p *Proxy) listen() {
+backend/internal/testdb/proxy.go:103:func (p *Proxy) serve(listener net.Listener) {
+backend/internal/testdb/proxy.go:126:func (p *Proxy) pass(from, to net.Conn) {
+backend/internal/testdb/testdb.go:20:func New(t testing.TB) string {
+backend/internal/testdb/testdb.go:49:func ConnectWithTables(t testing.TB) *pgx.Conn {
+backend/internal/testdb/testdb.go:62:func Connect(t testing.TB, databaseURL string) *pgx.Conn {
+backend/internal/segment/answer_test.go:16:func TestParseAnswerAccepts(t *testing.T) {
+backend/internal/segment/answer_test.go:51:func TestParseAnswerEveryone(t *testing.T) {
+backend/internal/segment/answer_test.go:63:func TestParseAnswerRejects(t *testing.T) {
+backend/internal/segment/answer_test.go:122:func ruleAnswer(conditions ...string) string {
+backend/internal/segment/answer_test.go:126:func cannotFilterBy(parts string) string {
+backend/internal/segment/audience_integration_test.go:45:func cart(at time.Time) event                { return event{"cart_add", at, "100"} }
+backend/internal/segment/audience_integration_test.go:46:func purchase(at time.Time) event            { return event{"purchase", at, "100"} }
+backend/internal/segment/audience_integration_test.go:47:func paid(amount string, at time.Time) event { return event{"purchase", at, amount} }
+backend/internal/segment/audience_integration_test.go:48:func with(events ...event) person            { return person{events: events} }
+backend/internal/segment/audience_integration_test.go:49:func ago(d time.Duration) time.Time          { return now.Add(-d) }
+backend/internal/segment/audience_integration_test.go:50:func operator(field, name, values string) string {
+backend/internal/segment/audience_integration_test.go:55:func TestCountConditions(t *testing.T) {
+backend/internal/segment/audience_integration_test.go:188:func TestCountNeedsEveryCondition(t *testing.T) {
+backend/internal/segment/audience_integration_test.go:217:func TestCountKeepsValuesApart(t *testing.T) {
+backend/internal/segment/audience_integration_test.go:244:func TestCountConditionsThatExcludeEachOther(t *testing.T) {
+backend/internal/segment/audience_integration_test.go:258:func TestCountNeverRunsValuesAsSQL(t *testing.T) {
+backend/internal/segment/audience_integration_test.go:296:func TestCountReachablePeople(t *testing.T) {
+backend/internal/segment/audience_integration_test.go:337:func TestCountRefusesEmptyRule(t *testing.T) {
+backend/internal/segment/audience_integration_test.go:347:func TestCities(t *testing.T) {
+backend/internal/segment/audience_integration_test.go:362:func countPeople(t *testing.T, conn *pgx.Conn, json string, at time.Time, people ...person) int {
+backend/internal/segment/audience_integration_test.go:367:func countPeopleIn(t *testing.T, conn *pgx.Conn, json string, cities []string, at time.Time, people ...person) int {
+backend/internal/segment/audience_integration_test.go:372:func countAudience(t *testing.T, conn *pgx.Conn, json string, cities []string, at time.Time, people ...person) segment.Audience {
+backend/internal/segment/audience_integration_test.go:396:func addPeople(t *testing.T, db execer, people ...person) {
+backend/internal/segment/example_brief_integration_test.go:22:func TestCountExampleBriefOnFakeData(t *testing.T) {
+backend/internal/segment/example_brief_integration_test.go:92:func countInGo(users []seed.User, events []seed.Event, matches func(seed.User, history) bool) segment.Audience {
+backend/internal/segment/propose_integration_test.go:41:func (m *fakeModel) ProposeAudience(ctx context.Context, request segment.Request) ([]byte, error) {
+backend/internal/segment/propose_integration_test.go:59:func TestProposeUsesValidAnswer(t *testing.T) {
+backend/internal/segment/propose_integration_test.go:95:func TestProposeAsksOnceMoreAfterInvalidAnswer(t *testing.T) {
+backend/internal/segment/propose_integration_test.go:122:func TestProposeRejectsAudienceThatIgnoresACity(t *testing.T) {
+backend/internal/segment/propose_integration_test.go:169:func TestProposeWithoutUsableAnswer(t *testing.T) {
+backend/internal/segment/propose_integration_test.go:207:func TestProposeTimeLimit(t *testing.T) {
+backend/internal/segment/propose_integration_test.go:243:func TestProposeStopsWhenTheMarketerLeaves(t *testing.T) {
+backend/internal/segment/propose_integration_test.go:259:func connectWithThreePeople(t *testing.T) *pgx.Conn {
+backend/internal/segment/rule_test.go:22:func TestParseAccepts(t *testing.T) {
+backend/internal/segment/rule_test.go:59:func TestDescribe(t *testing.T) {
+backend/internal/segment/rule_test.go:94:func TestParseRejectsForm(t *testing.T) {
+backend/internal/segment/rule_test.go:160:func TestParseRejectsValues(t *testing.T) {
+backend/internal/segment/rule_test.go:205:func TestParseNamesEveryProblemOfACondition(t *testing.T) {
+backend/internal/segment/rule_test.go:229:func TestParseRejectsWholeRule(t *testing.T) {
+backend/internal/segment/rule_test.go:248:func TestParseNamesEveryInvalidCondition(t *testing.T) {
+backend/internal/segment/rule_test.go:265:func rule(conditions ...string) string {
+backend/internal/segment/rule_test.go:269:func cityIn(cities string) string {
+backend/internal/segment/rule_test.go:273:func cartWithin(days string) string {
+backend/internal/segment/rule_test.go:277:func spent(amount string) string {
+backend/internal/segment/rule_test.go:281:func checkAccepted(t *testing.T, json string) {
+backend/internal/segment/rule_test.go:292:func checkRejected(t *testing.T, json string, wants ...string) {

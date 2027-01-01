@@ -1,0 +1,994 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 939417e..aeeb0af 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -8,9 +8,10 @@ Stack: Go backend, Vue.js frontend, Claude API.
+ 
+ ## Status
+ 
+-Milestone 01, `docs/specs/01-foundation.md`. The Go code is in `backend/`:
+-so far the API with `/healthz` and `/readyz`, and the setup program that creates the tables
+-and the fake customers. The page is in `frontend/` and shows the system status.
++Milestone 01, `docs/specs/01-foundation.md`, is done. Milestone 02, `docs/specs/02-audience-rules.md`, is
++built but not reviewed yet. The Go code is in `backend/`: so far the API with `/healthz`, `/readyz` and
++`POST /api/audience`, and the setup program that creates the tables and the fake customers. The page is in
++`frontend/`. It finds the audience for a brief with a mock model, and shows the system status.
+ 
+ ## Commands
+ 
+@@ -18,8 +19,7 @@ and the fake customers. The page is in `frontend/` and shows the system status.
+   `--build`, code changes are ignored. `docker compose down -v` also deletes the data.
+ - `make test` runs all tests in Docker, and every part even if another one fails. `make test-go`,
+   `make test-page` and `make test-export` run one part. The containers are defined in `compose.test.yaml`.
+-- `npm run dev` in `frontend/` serves the page on port 3000 and passes requests on to an API on port
+-  8080.
++- `npm run dev` in `frontend/` serves the page on port 3000 and passes requests on to an API on port 8080.
+ - `make export-sessions` copies redacted transcripts to `ai-sessions/`.
+ 
+ ## Architecture
+@@ -32,8 +32,9 @@ The reasons and alternatives are in `DECISIONS.md`.
+ - Live updates use Server-Sent Events.
+ - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
+ - Backend packages are grouped by purpose. So far: `api`, `database` (address and safe error
+-  messages), `seed` (fake customers) and `testdb` (test databases). Planned: `segment`, `content`,
+-  `campaign`, `delivery` and `llm`.
++  messages), `segment` (asks a model for an audience, checks its answer and finds the people), `llm` (the
++  mock model), `seed` (fake customers) and `testdb` (test databases). Planned: `content`, `campaign` and
++  `delivery`.
+ 
+ Not decided yet: the default Claude model. Open requirement questions are in `assumptions.md`. Don't
+ assume an answer to either. Present the options and trade-offs, and let the user decide.
+@@ -41,6 +42,7 @@ assume an answer to either. Present the options and trade-offs, and let the user
+ ## Rules that must always hold
+ 
+ LLM
++
+ - Never execute SQL written by the model. The model returns a JSON segment rule; the backend
+   validates it against allowed fields and operators, then builds a parameterized query.
+ - Validate every model response before using it. Invalid output is an expected case with a
+@@ -50,10 +52,12 @@ LLM
+   real API.
+ 
+ Content
++
+ - SMS is at most 160 characters and email subjects at most 80, checked after personalization
+   for each recipient, and again after the marketer edits.
+ 
+ Approval
++
+ - Nothing is sent without explicit approval by a person. Model output, retries and background
+   jobs can never approve a campaign.
+ - Approval covers the exact content and audience the marketer saw. Changing either one cancels
+@@ -64,6 +68,7 @@ Approval
+ - Content and audience are locked once sending starts.
+ 
+ Delivery
++
+ - Check channel consent again immediately before sending. Approval-time consent is not enough.
+ - Approving twice, retrying, or restarting a worker must not create duplicate messages.
+ - The limit is 100 requests per second per channel, shared across all workers. Retries count.
+@@ -73,10 +78,13 @@ Delivery
+ - Never send real messages.
+ 
+ Logs
++
+ - Never log connection details (password, user, database name, address). Use `database.Reason` or
+   `database.SafeError` instead of the original error.
++- Never log a brief, a model's answer or a model's own error, which can quote the brief or the API key.
+ 
+ Setup
++
+ - Publish ports only on `127.0.0.1`. The database publishes none.
+ - Never edit a committed migration in `backend/migrations/`. Add a new one.
+ - `docker compose up` works without a `.env` file. Every setting has a default in `compose.yaml` and is
+diff --git a/assumptions.md b/assumptions.md
+index 00b02f0..38af9a5 100644
+--- a/assumptions.md
++++ b/assumptions.md
+@@ -29,19 +29,49 @@ Approval must come from a person, but the requirements don't mention login or ro
+ 
+ ## Audience
+ 
+-### A-5: What does "without buying" mean? (Open)
+-It could mean never, not in the last 30 days, or not since adding to the cart.
+-- **Proposal:** no purchase since the most recent cart addition. The UI shows the
+-  interpretation so the marketer can correct it.
+-
+-### A-6: Which channels does a person receive? (Open)
+-- **Proposal:** every channel in the campaign that they have consented to, so one person can
+-  receive both an SMS and an email.
+-
+-### A-11: Does someone who agreed to a channel but has no contact detail for it count? (Open)
++### A-5: What does "without buying" mean? (Confirmed)
++It could mean never, not in the last 30 days, or not since adding to the cart. On the fake data, the
++example brief matches about 170, 410 or 500 people, depending on the meaning. The exact number changes
++a little during the day, because the 30 days end at the current time.
++- **Agreed:** no purchase since the most recent cart addition. The page says so in words. A brief that
++  clearly asks for one of the other meanings gets that one.
++
++### A-6: Which channels does a person receive? (Confirmed)
++- **Agreed:** every channel in the campaign that they have consented to, so one person can
++  receive both an SMS and an email. For now, every campaign uses both channels.
++
++### A-11: Does someone who agreed to a channel but has no contact detail for it count? (Confirmed)
+ A person can agree to SMS and still have no phone number. The fake data includes such people.
+-- **Proposal:** no. The audience size counts only people we can reach on at least one channel, and
+-  shows the number for each channel.
++- **Agreed:** they match, but don't count as reachable. The page shows both numbers separately: how
++  many people match, and how many of them we can reach on at least one channel and on each channel.
++
++### A-12: What if a brief asks for something we can't filter by? (Confirmed)
++For example "women over 40": we store neither gender nor age. Leaving that part out would reach far
++more people than the marketer asked for.
++- **Agreed:** show no audience, name the part, and list what is possible. This also holds when the rest
++  of the brief is fine, and for the mock model.
++- Our code notices only one thing that a model leaves out without saying so: a city from our data. If the
++  brief names one and the audience ignores it, the answer is invalid (D-16). The mock leaves nothing out,
++  because it accounts for every word. For Claude, the rest depends on the prompt, so the evals must
++  include such briefs.
++
++### A-13: What if a brief names no audience? (Confirmed)
++"Offer 30% off" doesn't say to whom.
++- **Agreed:** ask the marketer. Everyone is the audience only if the brief says so. An empty rule is
++  always an error.
++
++### A-14: What exactly are "the last 30 days"? (Confirmed)
++Whole days would depend on a time zone.
++- **Agreed:** the 30 × 24 hours before now. Periods can be 1 to 365 days long.
++- Something that happened exactly 30 × 24 hours ago, or right now, is still within them.
++- Signups and events in the future are ignored, as if they hadn't happened. This also holds for "never
++  bought" and "not since adding to the cart".
++- The signup is stored as a day without a time. It counts as 00:00 UTC on that day.
++
++### A-15: What if a brief names a city we don't have? (Confirmed)
++Nobody would match, and the marketer couldn't tell a typing mistake from an empty audience.
++- **Agreed:** say that the city isn't in our data. Different spellings such as "İstanbul" are fine.
++  A valid rule that matches nobody shows 0 with a note.
+ 
+ ## Content
+ 
+diff --git a/docs/specs/02-audience-rules.md b/docs/specs/02-audience-rules.md
+new file mode 100644
+index 0000000..c80e5f7
+--- /dev/null
++++ b/docs/specs/02-audience-rules.md
+@@ -0,0 +1,161 @@
++# 02: Audience rules
++
++Status: Approved
++
++## Goal
++
++A marketer describes an audience in plain language and sees how the application understood it, how many
++people match, and how many of them it can reach. A mock model answers. The real Claude API follows in
++the next milestone.
++
++## Supported conditions
++
++A rule is a list of conditions, and a person must meet all of them.
++
++| About | Condition |
++|---|---|
++| City | is one of, or is none of, the given cities |
++| Signup | within the last N days, or more than N days ago |
++| Latest cart addition | within the last N days |
++| Latest purchase | within the last N days, or not within them |
++| Latest purchase | never |
++| Latest purchase | not since the latest cart addition |
++| Total spent | at least, or at most, X lira in the last N days |
++
++N is a whole number from 1 to 365. "The last N days" are the N × 24 hours before now. A signup is stored
++as a day and counts as 00:00 UTC.
++
++## Acceptance criteria
++
++Listed in the order we plan to build them.
++
++**Checking a rule**
++- [x] AC-1: Every supported condition is accepted. A rule is rejected, with a reason, if it:
++  - isn't JSON, or has other text around the JSON
++  - has no conditions
++  - contains an unknown key, field or operator, or a value that is missing or doesn't belong there
++  - asks about a name, contact detail or consent
++
++  (verified: `TestParseAccepts`, `TestParseRejectsForm`, `TestParseRejectsWholeRule`)
++- [x] AC-2: A rule is rejected, with a reason, if a number of days isn't from 1 to 365, a city isn't in
++  our data, or an amount isn't a plain number from 0 to 1,000,000,000 lira with at most two decimals.
++  (verified: `TestParseAccepts`, `TestParseRejectsValues`, `TestParseRejectsWholeRule`)
++
++**Finding the audience**
++- [x] AC-3: Each condition finds exactly the right people, including in these cases:
++  - an event or signup exactly at the edge of the N days, which counts as within them
++  - an event or signup in the future, which never counts
++  - nothing in the cart ever: never matches "not bought since the latest cart addition"
++  - a purchase before, after and at the same moment as the latest cart addition; at the same moment
++    counts as bought
++  - no purchases ever: matches "never bought" and "not bought within N days", and counts as having
++    spent 0 lira
++
++  (verified: `TestCountConditions`)
++- [x] AC-4: With several conditions, only people who meet all of them are found.
++  (verified: `TestCountNeedsEveryCondition`, `TestCountKeepsValuesApart`,
++  `TestCountConditionsThatExcludeEachOther`)
++- [x] AC-5: The audience has four numbers: people who match the rule, and of those, people reachable on
++  at least one channel, by SMS, and by email. A person is reachable on a channel if they agreed to it
++  and have the contact detail for it. Someone reachable on both counts once as reachable.
++  (verified: `TestCountReachablePeople`)
++- [x] AC-6: On the fake data, the rule for the example brief in `docs/requirements.md` gives the same
++  four numbers as a separate calculation in Go. Each other meaning of "without buying" gives a
++  different number of matching people. (verified: `TestCountExampleBriefOnFakeData`)
++
++**Working with the model's answer**
++- [x] AC-7: The model's answer is exactly one of these: a rule, "everyone", the parts of the brief we
++  can't filter by, or "the brief names no audience". Anything else is invalid. "Everyone" matches all
++  customers, but counts only the reachable ones as reachable. (verified: `TestParseAnswerAccepts`,
++  `TestParseAnswerEveryone`, `TestParseAnswerRejects`, `TestProposeUsesValidAnswer`)
++- [x] AC-8: After an invalid answer, the model is asked once more and told the reason. If the second
++  answer is valid, it is used. If not, the marketer gets an error and no audience. There is never a
++  third attempt. (verified: `TestProposeAsksOnceMoreAfterInvalidAnswer`, `TestProposeWithoutUsableAnswer`)
++- [x] AC-9: If the model fails or doesn't answer, the marketer gets an error and no audience, at most
++  30 seconds after sending the brief, both attempts included. (verified: `TestProposeTimeLimit`,
++  `TestProposeWithoutUsableAnswer`, `TestProposeStopsWhenTheMarketerLeaves`)
++
++**The mock model**
++- [x] AC-10: The mock turns English briefs into the right rule. It knows at least two wordings for every
++  supported condition and understands the example brief. Changing the city or the number of days in a
++  brief changes the rule. (verified: `TestMockUnderstandsConditions`,
++  `TestMockGivesTheSameRuleForBothLanguages`)
++- [x] AC-11: A Turkish brief gives exactly the same rule as the English example brief. Changing the city
++  or the number of days changes both rules in the same way. The tests use this paraphrase:
++
++  > İstanbul'da oturan ve son 30 gün içinde sepetine ürün koyup satın almayan müşterilere %30 indirimi
++  > hatırlat. Kısa ve sıcak bir dille yaz.
++
++  The original Turkish brief isn't in the repository, because we don't know if it may be public. It is
++  checked by hand on the developer's computer, and must give the same rule too.
++
++  (verified: `TestMockGivesTheSameRuleForBothLanguages` for the paraphrase. The original was compared
++  outside the repository on 2027-01-01, also with other cities and numbers of days.)
++- [x] AC-12: The mock never ignores a part of a brief. Every word must belong to a condition, to the
++  message (such as the discount or the tone), or to a fixed list of filler words. Otherwise it returns
++  no rule and names the parts it couldn't use. This covers:
++  - things we don't store, such as "women over 40", and words it has never seen, such as "left-handed"
++  - a city that isn't in our data, and a period longer than 365 days
++  - "not", "or", "except" and similar words outside a known condition, which are never filler
++
++  (verified: `TestMockNamesWhatItCannotUse`, `TestMockNoticesEveryExtraWord`)
++- [x] AC-13: "Everyone" is the answer only when the brief says so, for example "all customers". When
++  the mock knows every word, but none describes an audience, it answers that the brief names none.
++  (verified: `TestMockTellsEveryoneFromNoAudience`)
++
++**The API**
++- [x] AC-14: An empty brief, or one over 2,000 characters, is refused with a reason, and the model isn't
++  asked. Characters such as "ş" count as one. (verified: `TestAudienceRefusesRequest`,
++  `TestAudienceWhileDatabaseIsDown`)
++- [x] AC-15: When the database can't be used, the marketer gets an error and no audience. The log says
++  why, without connection details. No log entry contains the brief. (verified:
++  `TestAudienceWhileDatabaseIsDown`, `TestAudienceWhenDatabaseFails`, `TestAudienceWithoutUsableAnswer`,
++  `TestProposeWithoutUsableAnswer`)
++
++**The page**
++- [x] AC-16: After sending a brief, the marketer sees the audience in plain words, including what
++  "without buying" was taken to mean, and how many people match and how many can be reached, as
++  separate numbers, with SMS and email below. A note explains when nobody matches, and when people
++  match but none can be reached. (verified: `frontend/src/audience/AudienceFinder.test.ts`, `TestDescribe`,
++  `TestAudienceAnswers`)
++- [x] AC-17: Without an audience, the page shows no numbers, says what went wrong and what to do next.
++  This covers a part we can't filter by (with a list of what is possible), a brief without an
++  audience (with example briefs), a model error, and an API that can't be reached.
++  (verified: `frontend/src/audience/AudienceFinder.test.ts`)
++- [x] AC-18: While waiting, the page shows that it is working and doesn't send the brief again. When the
++  marketer changes the brief, the old result disappears.
++  (verified: `frontend/src/audience/AudienceFinder.test.ts`)
++- [x] AC-19: The page says that a mock model is in use, which understands only simple wording.
++  (verified: `frontend/src/audience/AudienceFinder.test.ts`)
++
++**Everything together**
++- [x] AC-20: After `docker compose up --build` without a `.env` file, the example brief shows an audience
++  in the browser. So do the Turkish brief from AC-11 and a brief with another city. With
++  `ANTHROPIC_API_KEY` set, nothing changes. (verified: once in Chrome on 2027-01-01, with other ports and
++  a new database. Also with the database and the API stopped.)
++
++## Edge cases
++
++| Case | Covered by |
++|---|---|
++| The model returns SQL, or puts SQL into a value | AC-1, AC-2 |
++| The brief or the model tries to include people without consent | AC-1, AC-5 |
++| Agreed to a channel, but has no phone or email | AC-5 |
++| Conditions that exclude each other | AC-4, AC-16 (shows 0) |
++| Part of the brief is supported and part isn't | AC-7, AC-12 (no audience) |
++| "İstanbul", "istanbul" and "İstanbul'da" | AC-10, AC-11 |
++| "People who are not in Istanbul", "in Istanbul or Ankara" | AC-10, AC-12 (understood or refused, never the opposite) |
++| The model returns an empty rule | AC-1, AC-8 |
++
++## Out of scope
++
++- The real Claude API, its prompt, the default model and the evals. They are the next milestone. The
++  mock proves nothing about how well Claude understands briefs.
++- Saving campaigns and recipients, and approval.
++- SMS and email content. The discount and tone in a brief have no effect yet.
++- Editing the rule by hand. The marketer changes the brief instead.
++- Choosing channels for each campaign.
++- A list of the people in the audience.
++- "Or" between conditions, apart from several cities.
++- Turkish briefs with other wording than the original and the paraphrase in AC-11, and other languages.
++  The mock refuses them. The page itself is in English.
+diff --git a/frontend/nginx.conf b/frontend/nginx.conf
+index ed6b542..48d647b 100644
+--- a/frontend/nginx.conf
++++ b/frontend/nginx.conf
+@@ -5,11 +5,16 @@ server {
+     # Docker's own name server.
+     resolver 127.0.0.11 valid=5s;
+ 
++    # With a variable, nginx looks up the API on each request. Without one, it looks it up only at
++    # startup, and doesn't start at all while the API is missing.
++    set $api http://api:8080;
++
+     location = /readyz {
+-        # With a variable, nginx looks up the API on each request. Without one, it looks it up only at
+-        # startup, and doesn't start at all while the API is missing.
+-        set $api http://api:8080;
+         proxy_pass $api;
+         access_log off; # every open page asks every few seconds
+     }
++
++    location /api/ {
++        proxy_pass $api;
++    }
+ }
+diff --git a/frontend/src/App.vue b/frontend/src/App.vue
+index d897c01..2ef5e93 100644
+--- a/frontend/src/App.vue
++++ b/frontend/src/App.vue
+@@ -1,10 +1,12 @@
+ <script setup lang="ts">
++import AudienceFinder from './audience/AudienceFinder.vue'
+ import SystemStatus from './status/SystemStatus.vue'
+ </script>
+ 
+ <template>
+   <main>
+     <h1>Smart Campaign Composer</h1>
++    <AudienceFinder />
+     <SystemStatus />
+   </main>
+ </template>
+diff --git a/frontend/src/audience/AudienceFinder.test.ts b/frontend/src/audience/AudienceFinder.test.ts
+new file mode 100644
+index 0000000..4e9b55e
+--- /dev/null
++++ b/frontend/src/audience/AudienceFinder.test.ts
+@@ -0,0 +1,246 @@
++import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
++import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
++import AudienceFinder from './AudienceFinder.vue'
++
++const numbers = { matching: 1496, reachable: 416, bySms: 279, byEmail: 320 }
++const rule = {
++  answer: 'rule',
++  conditions: ['live in Istanbul', "haven't bought anything since they last added something to their cart"],
++  audience: numbers,
++}
++const noNumbers = { matching: 0, reachable: 0, bySms: 0, byEmail: 0 }
++
++const fetchMock = vi.fn()
++let page: VueWrapper
++
++beforeEach(() => {
++  fetchMock.mockReset()
++  vi.stubGlobal('fetch', fetchMock)
++  page = mount(AudienceFinder)
++})
++
++afterEach(() => {
++  page.unmount()
++  vi.useRealTimers()
++  vi.unstubAllGlobals()
++})
++
++test('sends the brief to the API', async () => {
++  fetchMock.mockImplementation(() => answer(200, rule))
++  await send('Remind "everyone"')
++  expect(fetchMock).toHaveBeenCalledTimes(1)
++  const [url, options] = fetchMock.mock.calls[0]!
++  expect(url).toBe('/api/audience')
++  expect(options.method).toBe('POST')
++  expect(JSON.parse(options.body)).toEqual({ brief: 'Remind "everyone"' })
++})
++
++describe('shows the audience', () => {
++  test('with all conditions and four separate numbers', async () => {
++    fetchMock.mockImplementation(() => answer(200, rule))
++    await send()
++    expect(page.findAll('.conditions li').map((line) => line.text())).toEqual(rule.conditions)
++    expect(shownNumbers()).toEqual({ 'People who match': '1,496', 'Can be reached': '416', 'By SMS': '279', 'By email': '320' })
++    expect(result()).not.toMatch(/nobody|everyone/i)
++  })
++
++  test('and says clearly when it is everyone', async () => {
++    fetchMock.mockImplementation(() => answer(200, { answer: 'everyone', audience: numbers }))
++    await send()
++    expect(result()).toContain('Everyone: all customers')
++    expect(shownNumbers()['People who match']).toBe('1,496')
++  })
++
++  test('with a note when nobody matches', async () => {
++    fetchMock.mockImplementation(() => answer(200, { ...rule, audience: noNumbers }))
++    await send()
++    expect(shownNumbers()['People who match']).toBe('0')
++    expect(result()).toContain('Nobody matches')
++    expect(result()).not.toContain('none of them can be reached')
++  })
++
++  test('with a note when nobody can be reached', async () => {
++    fetchMock.mockImplementation(() => answer(200, { ...rule, audience: { ...noNumbers, matching: 12 } }))
++    await send()
++    expect(shownNumbers()['People who match']).toBe('12')
++    expect(result()).toContain('none of them can be reached')
++    expect(result()).not.toContain('Nobody matches')
++  })
++})
++
++describe('without an audience, shows no numbers and helps', () => {
++  test('when we cannot filter by a part', async () => {
++    fetchMock.mockImplementation(() =>
++      answer(200, { answer: 'unsupported', parts: ['women', '<b>over 40</b>'], cities: ['Ankara', 'Istanbul'] }),
++    )
++    await send()
++    expect(page.findAll('.parts li').map((part) => part.text())).toEqual(['women', '<b>over 40</b>'])
++    expect(page.find('.parts b').exists()).toBe(false)
++    for (const possible of ['Ankara, Istanbul', 'signed up', 'cart', 'bought', 'spent', '365 days']) {
++      expect(result()).toContain(possible)
++    }
++    expectNoNumbers()
++  })
++
++  test('when the brief names no audience', async () => {
++    fetchMock.mockImplementation(() => answer(200, { answer: 'no_audience' }))
++    await send()
++    expect(result()).toContain("doesn't say who should get the message")
++    expect(page.findAll('.examples li').length).toBeGreaterThanOrEqual(2)
++    expectNoNumbers()
++  })
++
++  test.each([
++    ['the model fails', () => answer(502, { error: 'model_failed' }), "The model didn't answer", 'Try again'],
++    ['the model answers nonsense', () => answer(502, { error: 'invalid_answer' }), 'no usable answer', 'simpler words'],
++    ['the database is down', () => answer(503, { error: 'database_unavailable' }), 'customer data', 'Try again'],
++    ['the brief is too long', () => answer(400, { error: 'brief_too_long' }), 'too long', '2,000 characters'],
++    ['the brief is empty', () => answer(400, { error: 'brief_empty' }), 'empty', 'Write who'],
++    ['the API refuses the request', () => answer(400, { error: 'invalid_request' }), "couldn't read", 'Reload'],
++    ['there is no connection', () => Promise.reject(new TypeError('Failed to fetch')), "can't be reached", 'Try again'],
++    ['the web server reports an error', () => html(502), "can't be reached", 'Try again'],
++    ['another page answers', () => html(200), "can't be reached", 'Try again'],
++    ['the error is unknown', () => answer(500, { error: 'new_error' }), "can't be reached", 'Try again'],
++    ['the answer is unknown', () => answer(200, { answer: 'maybe' }), "can't be reached", 'Try again'],
++  ])('when %s', async (_name, reply, problem, advice) => {
++    fetchMock.mockImplementation(reply)
++    await send()
++    expect(result()).toContain(problem)
++    expect(result()).toContain(advice)
++    expectNoNumbers()
++  })
++
++  test('when there is no answer after 35 seconds', async () => {
++    vi.useFakeTimers()
++    fetchMock.mockImplementation(noAnswer)
++    await send()
++    await vi.advanceTimersByTimeAsync(34_999)
++    expect(result()).toContain('Finding')
++    await vi.advanceTimersByTimeAsync(1)
++    expect(result()).toContain("can't be reached")
++    expect(vi.getTimerCount()).toBe(0)
++  })
++})
++
++describe('while waiting', () => {
++  test('shows that it is working and sends nothing twice', async () => {
++    fetchMock.mockImplementation(noAnswer)
++    await send()
++    expect(result()).toContain('Finding')
++    expect(button().disabled).toBe(true)
++    await page.find('form').trigger('submit')
++    expect(fetchMock).toHaveBeenCalledTimes(1)
++  })
++
++  test('cancels when the brief changes, and ignores a late answer', async () => {
++    let reply = (_response: Response) => {}
++    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (reply = resolve)))
++    await send('first')
++    await page.find('textarea').setValue('second')
++    expect(signal(0).aborted).toBe(true)
++    expect(result()).toBe('')
++
++    reply(await answer(200, rule))
++    await flushPromises()
++    expect(result()).toBe('')
++    expect(button().disabled).toBe(false)
++  })
++
++  test('keeps waiting for the second brief when the first answer is late', async () => {
++    const replies: ((response: Response) => void)[] = []
++    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => replies.push(resolve)))
++    await send('first')
++    await send('second')
++    replies[0]!(await answer(200, rule))
++    await flushPromises()
++    expect(result()).toContain('Finding')
++    replies[1]!(await answer(200, { answer: 'no_audience' }))
++    await flushPromises()
++    expect(result()).toContain("doesn't say who")
++  })
++
++  test('cancels when it is removed from the page', async () => {
++    vi.useFakeTimers()
++    fetchMock.mockImplementation(noAnswer)
++    await send()
++    page.unmount()
++    await vi.advanceTimersByTimeAsync(0)
++    expect(signal(0).aborted).toBe(true)
++    expect(vi.getTimerCount()).toBe(0)
++  })
++})
++
++test('removes the old result when the brief changes, and can send again', async () => {
++  fetchMock.mockImplementation(() => answer(200, rule))
++  await send('first')
++  expect(result()).not.toBe('')
++  await page.find('textarea').setValue('second')
++  expect(result()).toBe('')
++  await send('second')
++  expect(fetchMock).toHaveBeenCalledTimes(2)
++  expect(shownNumbers()['People who match']).toBe('1,496')
++})
++
++test.each([
++  ['nothing', '', true],
++  ['only spaces', ' \n ', true],
++  ['one character', 'a', false],
++  ['2,000 characters', 'ş'.repeat(2000), false],
++  ['2,000 emojis', '🙂'.repeat(2000), false],
++  ['2,001 characters', 'a'.repeat(2001), true],
++])('with %s, sending is impossible: %s', async (_name, brief, impossible) => {
++  await page.find('textarea').setValue(brief)
++  expect(button().disabled).toBe(impossible)
++  await page.find('form').trigger('submit')
++  expect(fetchMock).toHaveBeenCalledTimes(impossible ? 0 : 1)
++  expect(page.text()).toContain(`${[...brief].length.toLocaleString('en-US')} / 2,000`)
++})
++
++test('says that a mock model is in use', () => {
++  expect(page.text()).toMatch(/mock model/i)
++  expect(page.text()).toMatch(/only simple wording/i)
++})
++
++async function send(brief = 'Remind customers in Istanbul.') {
++  await page.find('textarea').setValue(brief)
++  await page.find('form').trigger('submit')
++  await flushPromises()
++}
++
++/** Everything that appears after sending. */
++function result() {
++  return page.find('[aria-live]').text()
++}
++
++function shownNumbers() {
++  const names = page.findAll('dt').map((name) => name.text())
++  const values = page.findAll('dd').map((value) => value.text())
++  return Object.fromEntries(names.map((name, i) => [name, values[i]]))
++}
++
++function expectNoNumbers() {
++  expect(page.find('dl').exists()).toBe(false)
++}
++
++function button() {
++  return page.find('button').element
++}
++
++function signal(call: number): AbortSignal {
++  return fetchMock.mock.calls[call]![1].signal
++}
++
++// Like a real request that gets no answer, it ends only when it's canceled.
++function noAnswer(_url: string, options: RequestInit) {
++  return new Promise<never>((_resolve, reject) => {
++    options.signal!.addEventListener('abort', () => reject(options.signal!.reason))
++  })
++}
++
++function answer(status: number, body: unknown) {
++  return Promise.resolve(new Response(JSON.stringify(body), { status }))
++}
++
++function html(status: number) {
++  return Promise.resolve(new Response('<html></html>', { status }))
++}
+diff --git a/frontend/src/audience/AudienceFinder.vue b/frontend/src/audience/AudienceFinder.vue
+new file mode 100644
+index 0000000..0762103
+--- /dev/null
++++ b/frontend/src/audience/AudienceFinder.vue
+@@ -0,0 +1,108 @@
++<script setup lang="ts">
++import { computed, ref } from 'vue'
++import AudienceResult from './AudienceResult.vue'
++import { useAudience } from './useAudience'
++
++// The API checks this too.
++const maxCharacters = 2000
++
++const brief = ref('')
++const { result, waiting, send } = useAudience(brief)
++
++// Counts "🙂" as one character, like the API. brief.length would say two.
++const characters = computed(() => [...brief.value].length)
++const tooLong = computed(() => characters.value > maxCharacters)
++const canSend = computed(() => !waiting.value && !tooLong.value && brief.value.trim() !== '')
++
++function submit() {
++  if (canSend.value) send()
++}
++</script>
++
++<template>
++  <section aria-labelledby="audience">
++    <h2 id="audience">Find an audience</h2>
++    <p class="mock-note">
++      A mock model reads the brief, not the real Claude. It understands only simple wording, and names the words it
++      can't use.
++    </p>
++
++    <form @submit.prevent="submit">
++      <label for="brief">Describe your campaign and who should get it</label>
++      <textarea
++        id="brief"
++        v-model="brief"
++        rows="5"
++        aria-describedby="brief-length"
++        placeholder="Remind shoppers in Istanbul who left items in their basket in the last 30 days without buying. Offer 30% off, and sound friendly and brief."
++      ></textarea>
++      <div class="actions">
++        <span id="brief-length" :class="{ bad: tooLong }">
++          {{ characters.toLocaleString('en-US') }} / {{ maxCharacters.toLocaleString('en-US') }} characters
++        </span>
++        <button type="submit" :disabled="!canSend">Find audience</button>
++      </div>
++    </form>
++
++    <div aria-live="polite">
++      <p v-if="waiting">Finding the audience…</p>
++      <AudienceResult v-else-if="result" :result="result" />
++    </div>
++  </section>
++</template>
++
++<style scoped>
++.mock-note {
++  padding: 0.5rem 0.75rem;
++  border-left: 3px solid var(--neutral);
++  color: var(--neutral);
++}
++
++form {
++  display: grid;
++  gap: 0.5rem;
++  margin-bottom: 1rem;
++}
++
++label {
++  font-weight: 600;
++}
++
++textarea {
++  box-sizing: border-box;
++  width: 100%;
++  padding: 0.5rem 0.75rem;
++  border: 1px solid var(--border);
++  border-radius: 0.5rem;
++  font: inherit;
++  resize: vertical;
++}
++
++.actions {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 1rem;
++  color: var(--neutral);
++}
++
++.bad {
++  color: var(--bad);
++  font-weight: 600;
++}
++
++button {
++  padding: 0.5rem 1rem;
++  border: 0;
++  border-radius: 0.5rem;
++  background: var(--text);
++  color: #ffffff;
++  font: inherit;
++  cursor: pointer;
++}
++
++button:disabled {
++  opacity: 0.5;
++  cursor: default;
++}
++</style>
+diff --git a/frontend/src/audience/AudienceResult.vue b/frontend/src/audience/AudienceResult.vue
+new file mode 100644
+index 0000000..08d2d44
+--- /dev/null
++++ b/frontend/src/audience/AudienceResult.vue
+@@ -0,0 +1,138 @@
++<script setup lang="ts">
++import type { Answer, Failure } from './askAudience'
++
++defineProps<{ result: Answer | Failure }>()
++
++const exampleBriefs = [
++  'Remind customers in Istanbul who abandoned their cart in the last 30 days. Offer 30% off.',
++  "Tell customers who haven't bought anything in the last 60 days about free shipping.",
++  'Offer 20% off to all customers.',
++]
++
++const problems: Record<Failure['error'], { title: string; advice: string }> = {
++  model_failed: { title: "The model didn't answer.", advice: 'Your brief is still here. Try again in a moment.' },
++  invalid_answer: {
++    title: 'The model gave no usable answer.',
++    advice: 'Try again, or say in simpler words who should get the message.',
++  },
++  database_unavailable: {
++    title: "The customer data isn't available right now.",
++    advice: 'Your brief is still here. Try again in a moment.',
++  },
++  brief_too_long: { title: 'The brief is too long.', advice: 'Shorten it to 2,000 characters.' },
++  brief_empty: { title: 'The brief is empty.', advice: 'Write who should get the message.' },
++  invalid_request: { title: "The application couldn't read the request.", advice: 'Reload the page and try again.' },
++  unreachable: {
++    title: "The application can't be reached.",
++    advice: 'Your brief is still here. Check the system status below. Try again once the API is working.',
++  },
++}
++
++const format = (count: number) => count.toLocaleString('en-US')
++</script>
++
++<template>
++  <div class="result">
++    <template v-if="'error' in result">
++      <h3 class="bad">{{ problems[result.error].title }}</h3>
++      <p>{{ problems[result.error].advice }}</p>
++    </template>
++
++    <template v-else-if="result.answer === 'unsupported'">
++      <h3>No audience, because this can't be used to choose people:</h3>
++      <ul class="parts">
++        <li v-for="(part, i) in result.parts" :key="i">{{ part }}</li>
++      </ul>
++      <p>Remove or reword it. You can choose people by:</p>
++      <ul>
++        <li>the city they live in: {{ result.cities.join(', ') }}</li>
++        <li>when they signed up</li>
++        <li>when they last added something to their cart</li>
++        <li>when they last bought something, or that they never have, or not since filling their cart</li>
++        <li>how much they spent</li>
++      </ul>
++      <p>Periods can be up to 365 days long.</p>
++    </template>
++
++    <template v-else-if="result.answer === 'no_audience'">
++      <h3>The brief doesn't say who should get the message.</h3>
++      <p>Add that, or write "all customers" if you mean everyone. For example:</p>
++      <ul class="examples">
++        <li v-for="example in exampleBriefs" :key="example">{{ example }}</li>
++      </ul>
++    </template>
++
++    <template v-else>
++      <h3 v-if="result.answer === 'everyone'">Everyone: all customers</h3>
++      <template v-else>
++        <h3>People who meet all of these:</h3>
++        <ul class="conditions">
++          <li v-for="condition in result.conditions" :key="condition">{{ condition }}</li>
++        </ul>
++      </template>
++
++      <dl>
++        <div class="main">
++          <dt>People who match</dt>
++          <dd>{{ format(result.audience.matching) }}</dd>
++        </div>
++        <div class="main">
++          <dt>Can be reached</dt>
++          <dd>{{ format(result.audience.reachable) }}</dd>
++        </div>
++        <div>
++          <dt>By SMS</dt>
++          <dd>{{ format(result.audience.bySms) }}</dd>
++        </div>
++        <div>
++          <dt>By email</dt>
++          <dd>{{ format(result.audience.byEmail) }}</dd>
++        </div>
++      </dl>
++      <p v-if="result.audience.matching === 0">Nobody matches. Try a longer period or fewer conditions.</p>
++      <p v-else-if="result.audience.reachable === 0">
++        People match, but none of them can be reached. They haven't agreed to SMS or email, or the phone number or email
++        address is missing.
++      </p>
++      <p v-else class="hint">Someone who can be reached both ways counts once under "Can be reached".</p>
++    </template>
++  </div>
++</template>
++
++<style scoped>
++.result {
++  padding: 0.25rem 1rem;
++  border: 1px solid var(--border);
++  border-radius: 0.5rem;
++  overflow-wrap: anywhere;
++}
++
++h3 {
++  font-size: 1rem;
++}
++
++.bad {
++  color: var(--bad);
++}
++
++dl {
++  display: grid;
++  grid-template-columns: 1fr 1fr;
++  gap: 1rem;
++}
++
++dt,
++.hint {
++  color: var(--neutral);
++}
++
++dd {
++  margin: 0;
++  font-weight: 600;
++}
++
++.main dd {
++  font-size: 1.75rem;
++  line-height: 1.2;
++}
++</style>
+diff --git a/frontend/src/audience/askAudience.ts b/frontend/src/audience/askAudience.ts
+new file mode 100644
+index 0000000..7c606eb
+--- /dev/null
++++ b/frontend/src/audience/askAudience.ts
+@@ -0,0 +1,49 @@
++export interface Numbers {
++  matching: number
++  reachable: number
++  bySms: number
++  byEmail: number
++}
++
++export type Answer =
++  | { answer: 'rule'; conditions: string[]; audience: Numbers }
++  | { answer: 'everyone'; audience: Numbers }
++  | { answer: 'unsupported'; parts: string[]; cities: string[] }
++  | { answer: 'no_audience' }
++
++const answers = ['rule', 'everyone', 'unsupported', 'no_audience']
++
++const apiErrors = [
++  'model_failed',
++  'invalid_answer',
++  'database_unavailable',
++  'brief_too_long',
++  'brief_empty',
++  'invalid_request',
++] as const
++
++export interface Failure {
++  error: (typeof apiErrors)[number] | 'unreachable'
++}
++
++/**
++ * Asks the API who a brief is for. It never fails: every problem on the way to the API counts as
++ * "unreachable", and so does canceling through the signal.
++ */
++export async function askAudience(brief: string, signal: AbortSignal): Promise<Answer | Failure> {
++  try {
++    const response = await fetch('/api/audience', {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ brief }),
++      signal,
++    })
++    // The status code alone isn't enough, because a web server in front of the API uses the same ones.
++    const body = await response.json()
++    if (response.ok && answers.includes(body?.answer)) return body
++    if (!response.ok && apiErrors.includes(body?.error)) return body
++  } catch {
++    // No connection, canceled, or not JSON.
++  }
++  return { error: 'unreachable' }
++}
+diff --git a/frontend/src/audience/useAudience.ts b/frontend/src/audience/useAudience.ts
+new file mode 100644
+index 0000000..b8efb57
+--- /dev/null
++++ b/frontend/src/audience/useAudience.ts
+@@ -0,0 +1,40 @@
++import { onUnmounted, readonly, ref, shallowReadonly, shallowRef, watch, type Ref } from 'vue'
++import { askAudience, type Answer, type Failure } from './askAudience'
++
++// Longer than the API takes at most, which is 30 seconds.
++const timeout = 35_000
++
++/** Asks for the audience of the brief. A result always belongs to the current brief, never to an older one. */
++export function useAudience(brief: Ref<string>) {
++  const result = shallowRef<Answer | Failure>()
++  const waiting = ref(false)
++  let request: AbortController | undefined
++
++  async function send() {
++    if (waiting.value) return
++    const controller = new AbortController()
++    request = controller
++    result.value = undefined
++    waiting.value = true
++
++    const timer = setTimeout(() => controller.abort(), timeout)
++    const answer = await askAudience(brief.value, controller.signal)
++    clearTimeout(timer)
++    if (request !== controller) return // the brief has changed in the meantime
++
++    result.value = answer
++    waiting.value = false
++  }
++
++  function reset() {
++    request?.abort()
++    request = undefined
++    result.value = undefined
++    waiting.value = false
++  }
++
++  watch(brief, reset, { flush: 'sync' })
++  onUnmounted(reset)
++
++  return { result: shallowReadonly(result), waiting: readonly(waiting), send }
++}
+diff --git a/frontend/src/style.css b/frontend/src/style.css
+index 3d24a07..c98b902 100644
+--- a/frontend/src/style.css
++++ b/frontend/src/style.css
+@@ -16,7 +16,7 @@ body {
+ }
+ 
+ main {
+-  max-width: 32rem;
++  max-width: 40rem;
+   margin: 0 auto;
+   padding: 2rem 1rem;
+ }
+diff --git a/frontend/vite.config.ts b/frontend/vite.config.ts
+index 0741fe8..d880441 100644
+--- a/frontend/vite.config.ts
++++ b/frontend/vite.config.ts
+@@ -7,7 +7,7 @@ export default defineConfig({
+     port: 3000,
+     strictPort: true,
+     // The browser only talks to the page's own address, so the API needs no CORS rules.
+-    proxy: { '/readyz': 'http://127.0.0.1:8080' },
++    proxy: { '/readyz': 'http://127.0.0.1:8080', '/api': 'http://127.0.0.1:8080' },
+   },
+   test: { environment: 'jsdom' },
+ })

@@ -1,0 +1,898 @@
+diff --git a/frontend/src/App.test.ts b/frontend/src/App.test.ts
+new file mode 100644
+index 0000000..724a960
+--- /dev/null
++++ b/frontend/src/App.test.ts
+@@ -0,0 +1,17 @@
++import { flushPromises, mount } from '@vue/test-utils'
++import { afterEach, expect, test, vi } from 'vitest'
++import { defineComponent, h } from 'vue'
++import App from './App.vue'
++import CampaignList from './campaigns/CampaignList.vue'
++
++afterEach(() => vi.unstubAllGlobals())
++
++// Otherwise the same campaign would have two sets of buttons, and only one of them would know what has happened.
++test('tells the list which campaign is open above', async () => {
++  vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
++  const finder = defineComponent({ setup: (_, { expose }) => (expose({ campaignId: 7 }), () => h('div')) })
++  const page = mount(App, { global: { stubs: { AudienceFinder: finder, SystemStatus: true } } })
++  await flushPromises()
++  expect(page.getComponent(CampaignList).props('current')).toBe(7)
++  page.unmount()
++})
+diff --git a/frontend/src/App.vue b/frontend/src/App.vue
+index 2ef5e93..6866adc 100644
+--- a/frontend/src/App.vue
++++ b/frontend/src/App.vue
+@@ -1,12 +1,17 @@
+ <script setup lang="ts">
++import { useTemplateRef } from 'vue'
+ import AudienceFinder from './audience/AudienceFinder.vue'
++import CampaignList from './campaigns/CampaignList.vue'
+ import SystemStatus from './status/SystemStatus.vue'
++
++const finder = useTemplateRef<InstanceType<typeof AudienceFinder>>('finder')
+ </script>
+ 
+ <template>
+   <main>
+     <h1>Smart Campaign Composer</h1>
+-    <AudienceFinder />
++    <AudienceFinder ref="finder" />
++    <CampaignList :current="finder?.campaignId" />
+     <SystemStatus />
+   </main>
+ </template>
+diff --git a/frontend/src/audience/AudienceFinder.vue b/frontend/src/audience/AudienceFinder.vue
+index 15cc6fd..a1c83a2 100644
+--- a/frontend/src/audience/AudienceFinder.vue
++++ b/frontend/src/audience/AudienceFinder.vue
+@@ -12,13 +12,15 @@ const maxCharacters = 2000
+ const brief = ref('')
+ const { model, refresh } = useModel()
+ // Nobody but the marketer can write edited texts again, so they stay when the brief changes.
+-const drafts = useTemplateRef('drafts')
+-const { result, outdated, waiting, send } = useAudience(brief, () => drafts.value?.edited ?? false)
++const drafts = useTemplateRef<InstanceType<typeof CampaignDrafts>>('drafts')
++const { result, outdated, waiting, send, reset } = useAudience(brief, () => drafts.value?.edited ?? false)
+ 
+ // Counts "🙂" as one character, like the API. brief.length would say two.
+ const characters = computed(() => [...brief.value].length)
+ const tooLong = computed(() => characters.value > maxCharacters)
+-const canSend = computed(() => model.value && !waiting.value && !tooLong.value && brief.value.trim() !== '')
++// An approved campaign must not stand next to another brief.
++const locked = computed(() => drafts.value?.locked ?? false)
++const canSend = computed(() => model.value && !locked.value && !waiting.value && !tooLong.value && brief.value.trim() !== '')
+ 
+ /** What the messages are written for, if the audience has someone who can be reached. */
+ const selection = computed(() => {
+@@ -34,6 +36,14 @@ function submit() {
+   if (canSend.value && model.value && (drafts.value?.mayReplace() ?? true)) send(model.value)
+ }
+ 
++function startOver() {
++  reset()
++  brief.value = ''
++}
++
++// The list of campaigns below has no buttons for the one on the screen.
++defineExpose({ campaignId: computed(() => drafts.value?.campaignId) })
++
+ watch(result, (latest) => {
+   if (latest && 'error' in latest && latest.error === 'model_changed') refresh()
+ })
+@@ -60,6 +70,7 @@ watch(result, (latest) => {
+         id="brief"
+         v-model="brief"
+         rows="5"
++        :readonly="locked"
+         aria-describedby="brief-length"
+         :placeholder="exampleBriefs.placeholder"
+       ></textarea>
+@@ -88,6 +99,7 @@ watch(result, (latest) => {
+       :model="model"
+       :outdated="outdated"
+       @model-changed="refresh"
++      @done="startOver"
+     />
+   </section>
+ </template>
+diff --git a/frontend/src/audience/useAudience.ts b/frontend/src/audience/useAudience.ts
+index 3f1a08d..6e466c5 100644
+--- a/frontend/src/audience/useAudience.ts
++++ b/frontend/src/audience/useAudience.ts
+@@ -54,5 +54,6 @@ export function useAudience(brief: Ref<string>, keep: () => boolean) {
+     outdated,
+     waiting: readonly(waiting),
+     send,
++    reset,
+   }
+ }
+diff --git a/frontend/src/campaigns/CampaignItem.vue b/frontend/src/campaigns/CampaignItem.vue
+new file mode 100644
+index 0000000..30f84ce
+--- /dev/null
++++ b/frontend/src/campaigns/CampaignItem.vue
+@@ -0,0 +1,172 @@
++<script setup lang="ts">
++import { computed } from 'vue'
++import { useApproval } from '../drafts/useApproval'
++import { describeMessages } from './describeMessages'
++import type { CampaignProgress, ChannelProgress } from './useCampaigns'
++
++const props = defineProps<{
++  campaign: CampaignProgress
++  /** Whether it has its buttons somewhere else on the page. */
++  current: boolean
++}>()
++
++const { state, error, start, cancel } = useApproval()
++// The next numbers show what has become of the campaign. Until then, a second click makes no sense.
++const busy = computed(() => ['starting', 'started', 'canceling'].includes(state.value))
++
++const problem = computed(() => {
++  switch (error.value) {
++    case undefined:
++      return ''
++    case 'not_approved':
++    case 'old_version':
++      return 'This campaign was changed somewhere else, so it was not started.'
++    case 'already_started':
++      return 'This campaign has been started already.'
++    default:
++      return "That didn't work. Try again in a moment."
++  }
++})
++
++const total = (channel: ChannelProgress) => channel.waiting + channel.sent + channel.skipped + channel.failed + channel.unknown
++const sum = (count: (channel: ChannelProgress) => number) => props.campaign.channels.reduce((all, channel) => all + count(channel), 0)
++const all = computed(() => sum(total))
++const done = computed(() => all.value - sum((channel) => channel.waiting))
++const finished = computed(() => props.campaign.started && done.value === all.value)
++// Decided only once, so that nothing folds up while the marketer is looking at it.
++const open = !finished.value
++
++const format = (count: number) => count.toLocaleString('en-US', { maximumFractionDigits: 1 })
++const names = { sms: 'SMS', email: 'Email' }
++const messages = computed(() => {
++  const count = (name: string) => sum((channel) => (channel.channel === name ? total(channel) : 0))
++  return describeMessages(count('sms'), count('email'))
++})
++
++const summary = computed(() => {
++  if (!props.campaign.started) return 'Approved, not started'
++  if (finished.value) return `Finished: ${format(sum((channel) => channel.sent))} of ${format(all.value)} messages were sent`
++  return `Sending: ${format(done.value)} of ${format(all.value)} messages are done`
++})
++
++function describe(channel: ChannelProgress) {
++  if (channel.waiting === 0) return 'Done'
++  return channel.pausedSeconds > 0 ? `Paused for ${Math.ceil(channel.pausedSeconds)} s` : 'Sending'
++}
++
++const rows: [string, (channel: ChannelProgress) => string][] = [
++  ['Status', describe],
++  ['Waiting', (channel) => format(channel.waiting)],
++  ['Sent', (channel) => format(channel.sent)],
++  ['Skipped', (channel) => format(channel.skipped)],
++  ['Failed', (channel) => format(channel.failed)],
++  ['Unknown', (channel) => format(channel.unknown)],
++  ['Requests per second', (channel) => format(channel.requestsPerSecond)],
++  ['Repeated requests', (channel) => format(channel.repeats)],
++  ['Answers “too many requests”', (channel) => format(channel.throttled)],
++  ['Average response time', (channel) => (channel.averageMs > 0 ? `${Math.round(channel.averageMs)} ms` : '–')],
++]
++</script>
++
++<template>
++  <details :open="open">
++    <summary>
++      <span class="brief">{{ campaign.brief }}</span>
++      <span class="summary">{{ summary }}</span>
++    </summary>
++
++    <template v-if="campaign.started">
++      <progress :value="done" :max="all" :aria-label="summary"></progress>
++      <table>
++        <thead>
++          <tr>
++            <th></th>
++            <th v-for="channel in campaign.channels" :key="channel.channel" scope="col">{{ names[channel.channel] }}</th>
++          </tr>
++        </thead>
++        <tbody>
++          <tr v-for="[name, value] in rows" :key="name">
++            <th scope="row">{{ name }}</th>
++            <td v-for="channel in campaign.channels" :key="channel.channel">{{ value(channel) }}</td>
++          </tr>
++        </tbody>
++      </table>
++      <p v-if="sum((channel) => channel.skipped) > 0" class="note">
++        Skipped: these people withdrew their consent after the approval.
++      </p>
++      <p v-if="sum((channel) => channel.unknown) > 0" class="note">
++        Unknown: the provider may have sent these messages, but it never confirmed that.
++      </p>
++    </template>
++
++    <template v-else>
++      <p>{{ messages }} are ready. Nothing has been sent yet.</p>
++      <p v-if="current">You can start or change this campaign above.</p>
++      <div v-else class="actions">
++        <button type="button" :disabled="busy" @click="start(campaign)">Start sending</button>
++        <button type="button" class="secondary" :disabled="busy" @click="cancel(campaign)">Cancel approval</button>
++      </div>
++    </template>
++    <p v-if="problem" role="alert" class="bad">{{ problem }}</p>
++  </details>
++</template>
++
++<style scoped>
++details {
++  margin-bottom: 0.75rem;
++  padding: 0.75rem;
++  border: 1px solid var(--border);
++  border-radius: 0.5rem;
++}
++
++summary {
++  cursor: pointer;
++}
++
++.brief {
++  font-weight: 600;
++  overflow-wrap: anywhere;
++}
++
++.summary {
++  display: block;
++  color: var(--neutral);
++}
++
++progress {
++  width: 100%;
++  margin-top: 0.75rem;
++  accent-color: var(--good);
++}
++
++table {
++  width: 100%;
++  border-collapse: collapse;
++  font-variant-numeric: tabular-nums; /* so that the numbers don't jump */
++}
++
++th,
++td {
++  padding: 0.25rem 0;
++  border-bottom: 1px solid var(--border);
++  text-align: right;
++}
++
++th:first-child {
++  font-weight: 400;
++  text-align: left;
++}
++
++.note {
++  color: var(--neutral);
++}
++
++.actions {
++  display: flex;
++  gap: 0.5rem;
++}
++
++.bad {
++  color: var(--bad);
++}
++</style>
+diff --git a/frontend/src/campaigns/CampaignList.vue b/frontend/src/campaigns/CampaignList.vue
+new file mode 100644
+index 0000000..df26b51
+--- /dev/null
++++ b/frontend/src/campaigns/CampaignList.vue
+@@ -0,0 +1,44 @@
++<script setup lang="ts">
++import { computed } from 'vue'
++import CampaignItem from './CampaignItem.vue'
++import { useCampaigns } from './useCampaigns'
++
++defineProps<{
++  /** The campaign that the marketer is working on above. */
++  current?: number
++}>()
++
++const { campaigns, lost } = useCampaigns()
++
++const notice = computed(() => {
++  if (!lost.value) return campaigns.value ? '' : 'Loading the campaigns…'
++  return campaigns.value
++    ? 'The connection is lost, so these numbers are old. Trying to connect again…'
++    : "The campaigns can't be loaded right now. Trying again…"
++})
++</script>
++
++<template>
++  <section class="campaigns" aria-labelledby="campaigns">
++    <h2 id="campaigns">Campaigns</h2>
++    <p role="status" :class="{ bad: lost }">{{ notice }}</p>
++    <p v-if="campaigns?.length === 0">No campaign has been approved yet.</p>
++    <div :class="{ old: lost }">
++      <CampaignItem v-for="campaign in campaigns" :key="campaign.id" :campaign="campaign" :current="campaign.id === current" />
++    </div>
++  </section>
++</template>
++
++<style scoped>
++.campaigns {
++  margin-top: 2rem;
++}
++
++.bad {
++  color: var(--bad);
++}
++
++.old {
++  opacity: 0.5;
++}
++</style>
+diff --git a/frontend/src/campaigns/describeMessages.ts b/frontend/src/campaigns/describeMessages.ts
+new file mode 100644
+index 0000000..b70b361
+--- /dev/null
++++ b/frontend/src/campaigns/describeMessages.ts
+@@ -0,0 +1,7 @@
++/** Says how many messages there are, such as "1,200 SMS and 1 email". */
++export function describeMessages(sms: number, emails: number) {
++  const parts = []
++  if (sms > 0) parts.push(`${sms.toLocaleString('en-US')} SMS`)
++  if (emails > 0) parts.push(emails === 1 ? '1 email' : `${emails.toLocaleString('en-US')} emails`)
++  return parts.join(' and ')
++}
+diff --git a/frontend/src/campaigns/useCampaigns.ts b/frontend/src/campaigns/useCampaigns.ts
+new file mode 100644
+index 0000000..e6e01f4
+--- /dev/null
++++ b/frontend/src/campaigns/useCampaigns.ts
+@@ -0,0 +1,74 @@
++import { onMounted, onUnmounted, readonly, ref, shallowRef } from 'vue'
++
++// The API sends new numbers every second.
++const silence = 5_000
++const retryAfter = 2_000
++
++export interface ChannelProgress {
++  channel: 'sms' | 'email'
++  waiting: number
++  sent: number
++  skipped: number
++  failed: number
++  unknown: number
++  /** In the last 5 seconds. */
++  requestsPerSecond: number
++  repeats: number
++  throttled: number
++  /** 0 if there was no answer yet. */
++  averageMs: number
++  /** 0 if the channel isn't paused. */
++  pausedSeconds: number
++}
++
++export interface CampaignProgress {
++  id: number
++  version: number
++  brief: string
++  started: boolean
++  channels: readonly ChannelProgress[]
++}
++
++/**
++ * Receives all campaigns with their numbers, again and again. The browser would also connect again by itself, but not
++ * after every error, and it doesn't notice a connection that is only silent.
++ */
++export function useCampaigns() {
++  /** Undefined until they arrive for the first time. */
++  const campaigns = shallowRef<CampaignProgress[]>()
++  const lost = ref(false)
++  let source: EventSource | undefined
++  let timer: ReturnType<typeof setTimeout> | undefined
++
++  function connect() {
++    source = new EventSource('/api/campaigns/events')
++    source.addEventListener('campaigns', (event) => {
++      campaigns.value = JSON.parse(event.data)
++      lost.value = false
++      waitForNext()
++    })
++    source.addEventListener('error', tryAgain)
++    waitForNext()
++  }
++
++  function waitForNext() {
++    clearTimeout(timer)
++    timer = setTimeout(tryAgain, silence)
++  }
++
++  function tryAgain() {
++    lost.value = true
++    stop()
++    timer = setTimeout(connect, retryAfter)
++  }
++
++  function stop() {
++    source?.close()
++    clearTimeout(timer)
++  }
++
++  onMounted(connect)
++  onUnmounted(stop)
++
++  return { campaigns: readonly(campaigns), lost: readonly(lost) }
++}
+diff --git a/frontend/src/drafts/CampaignApproval.vue b/frontend/src/drafts/CampaignApproval.vue
+new file mode 100644
+index 0000000..c472baf
+--- /dev/null
++++ b/frontend/src/drafts/CampaignApproval.vue
+@@ -0,0 +1,35 @@
++<script setup lang="ts">
++import { computed } from 'vue'
++import { describeMessages } from '../campaigns/describeMessages'
++import type { Campaign } from './streamDrafts'
++import type { useApproval } from './useApproval'
++
++const props = defineProps<{
++  campaign: Campaign
++  state: ReturnType<typeof useApproval>['state']['value']
++}>()
++defineEmits<{ approve: []; cancel: []; start: []; done: [] }>()
++
++const messages = computed(() => describeMessages(props.campaign.bySms, props.campaign.byEmail))
++</script>
++
++<template>
++  <div class="approval">
++    <button v-if="state === 'open' || state === 'approving'" type="button" :disabled="state !== 'open'" @click="$emit('approve')">
++      Approve {{ messages }}
++    </button>
++    <button v-else-if="state === 'started'" type="button" @click="$emit('done')">New campaign</button>
++    <template v-else>
++      <button type="button" :disabled="state !== 'approved'" @click="$emit('start')">Start sending</button>
++      <button type="button" class="secondary" :disabled="state !== 'approved'" @click="$emit('cancel')">Change</button>
++    </template>
++  </div>
++</template>
++
++<style scoped>
++.approval {
++  display: flex;
++  gap: 0.5rem;
++  margin-top: 1rem;
++}
++</style>
+diff --git a/frontend/src/drafts/CampaignDrafts.vue b/frontend/src/drafts/CampaignDrafts.vue
+index e7571af..fdb34a8 100644
+--- a/frontend/src/drafts/CampaignDrafts.vue
++++ b/frontend/src/drafts/CampaignDrafts.vue
+@@ -1,8 +1,10 @@
+ <script setup lang="ts">
+ import { computed, onMounted, watch } from 'vue'
+ import type { Model } from '../audience/useModel'
++import CampaignApproval from './CampaignApproval.vue'
+ import DraftText from './DraftText.vue'
+ import type { DraftError, Part, Problem } from './streamDrafts'
++import { useApproval } from './useApproval'
+ import { useDrafts } from './useDrafts'
+ 
+ const props = defineProps<{
+@@ -12,9 +14,11 @@ const props = defineProps<{
+   /** The marketer has changed the brief since these messages were written. */
+   outdated?: boolean
+ }>()
+-const emit = defineEmits<{ modelChanged: [] }>()
++const emit = defineEmits<{ modelChanged: []; done: [] }>()
+ 
+-const { draft, state, check, error, edited, start, edit, checkAgain } = useDrafts()
++const { draft, state, check, error, campaign, edited, start, edit, checkAgain, show } = useDrafts()
++const approval = useApproval()
++const { locked, state: approvalState, error: approvalError } = approval
+ 
+ const parts: { part: Part; name: string; channel: string; limit?: number; rows: number }[] = [
+   { part: 'sms', name: 'SMS', channel: 'SMS', limit: 160, rows: 3 },
+@@ -35,6 +39,18 @@ const errors: Record<DraftError, string> = {
+   brief_empty: 'The brief is empty.',
+   invalid_request: "The application couldn't read the request. Reload the page and try again.",
+   disconnected: 'The connection to the application broke off. Check the system status below, then try again.',
++  unknown_campaign: 'This campaign no longer exists. Find the audience again to write a new one.',
++  old_version: 'A newer version of this campaign is saved.',
++  brief_changed: 'The messages were written for another brief.',
++  not_ready: 'The draft is not ready.',
++  recipients_changed: 'The recipients have changed since you opened this campaign. Look at the new numbers, then approve again.',
++  not_approved: 'The approval was canceled, so the campaign was not started. Approve it again.',
++  already_started: "The campaign has been started already, so it can't be changed.",
++}
++
++// What only means something for an approval. Everything else is the same as for the drafts.
++const approvalErrors: Partial<Record<DraftError, string>> = {
++  old_version: 'Another version of this campaign is saved, so the one on your screen was checked and saved again. Approve it if it is right.',
+ }
+ 
+ // An older check says nothing about the texts as they are now, and no check says anything about a new brief.
+@@ -46,6 +62,10 @@ const status = computed(() => {
+   if (props.outdated) {
+     return "Outdated: you have changed the brief since these messages were written. They can't be approved like this. Find the audience again to get new ones, or undo the change to the brief."
+   }
++  if (approvalState.value === 'started') return 'The campaign has been started, and can no longer be changed. See below how far it is.'
++  if (locked.value && approvalState.value !== 'approving') {
++    return 'Approved. Nothing has been sent yet. To change the messages, you have to cancel the approval.'
++  }
+   switch (state.value) {
+     case 'writing':
+       return started.value
+@@ -102,7 +122,13 @@ function writeAgain() {
+   if (mayReplace()) write()
+ }
+ 
+-defineExpose({ edited, mayReplace })
++async function approve() {
++  const changed = await approval.approve(campaign.value!, props.brief)
++  if (changed) show(changed)
++  else if (approvalError.value === 'old_version') checkAgain()
++}
++
++defineExpose({ edited, mayReplace, locked, campaignId: computed(() => campaign.value?.id) })
+ 
+ onMounted(write)
+ watch(error, (latest) => {
+@@ -138,10 +164,22 @@ watch(error, (latest) => {
+           :text="draft[part]"
+           :checked="check !== undefined"
+           :preview="check?.preview[part]"
++          :locked="locked"
+           @edit="(text) => edit(part, text)"
+         />
+       </template>
+     </div>
++
++    <p v-if="approvalError" role="alert" class="bad">{{ approvalErrors[approvalError] ?? errors[approvalError] }}</p>
++    <CampaignApproval
++      v-if="campaign && (ready || locked)"
++      :campaign="campaign"
++      :state="approvalState"
++      @approve="approve"
++      @cancel="approval.cancel(campaign)"
++      @start="approval.start(campaign)"
++      @done="emit('done')"
++    />
+   </section>
+ </template>
+ 
+diff --git a/frontend/src/drafts/DraftText.vue b/frontend/src/drafts/DraftText.vue
+index 23fb7ad..53fa6e7 100644
+--- a/frontend/src/drafts/DraftText.vue
++++ b/frontend/src/drafts/DraftText.vue
+@@ -12,6 +12,8 @@ const props = defineProps<{
+   limit?: number
+   rows: number
+   channel: string
++  /** After the approval, the text must stay as it is. */
++  locked: boolean
+ }>()
+ defineEmits<{ edit: [text: string] }>()
+ 
+@@ -30,6 +32,7 @@ const format = (count: number) => count.toLocaleString('en-US')
+         :id="id"
+         :value="text"
+         :rows="rows"
++        :readonly="locked"
+         @input="$emit('edit', ($event.target as HTMLTextAreaElement).value)"
+       ></textarea>
+       <div class="preview">
+diff --git a/frontend/src/drafts/checkDraft.ts b/frontend/src/drafts/checkDraft.ts
+deleted file mode 100644
+index 5b08434..0000000
+--- a/frontend/src/drafts/checkDraft.ts
++++ /dev/null
+@@ -1,25 +0,0 @@
+-import { knownError, type Check, type Draft, type DraftError } from './streamDrafts'
+-
+-export interface CheckRequest {
+-  brief: string
+-  audience: unknown // what the API sent with the audience
+-  draft: Draft
+-}
+-
+-/** Asks the API to check a changed draft. Like streamDrafts, it never fails. */
+-export async function checkDraft(request: CheckRequest, signal: AbortSignal): Promise<Check | { error: DraftError }> {
+-  try {
+-    const response = await fetch('/api/drafts/check', {
+-      method: 'POST',
+-      headers: { 'Content-Type': 'application/json' },
+-      body: JSON.stringify(request),
+-      signal,
+-    })
+-    const body = await response.json()
+-    if (!response.ok) return knownError(body)
+-    if (typeof body?.ready === 'boolean') return body
+-  } catch {
+-    // No connection, canceled, or not JSON.
+-  }
+-  return { error: 'disconnected' }
+-}
+diff --git a/frontend/src/drafts/saveDraft.ts b/frontend/src/drafts/saveDraft.ts
+new file mode 100644
+index 0000000..4d91d48
+--- /dev/null
++++ b/frontend/src/drafts/saveDraft.ts
+@@ -0,0 +1,23 @@
++import { knownError, type Campaign, type Check, type Draft, type DraftError } from './streamDrafts'
++
++/** Asks the API to save and check a changed draft. Like streamDrafts, it never fails. */
++export async function saveDraft(
++  id: number,
++  request: { version: number; draft: Draft },
++  signal: AbortSignal,
++): Promise<{ check: Check; campaign: Campaign } | { error: DraftError }> {
++  try {
++    const response = await fetch(`/api/campaigns/${id}/draft`, {
++      method: 'PUT',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify(request),
++      signal,
++    })
++    const body = await response.json()
++    if (!response.ok) return knownError(body)
++    if (typeof body?.check?.ready === 'boolean' && body.campaign) return body
++  } catch {
++    // No connection, canceled, or not JSON.
++  }
++  return { error: 'disconnected' }
++}
+diff --git a/frontend/src/drafts/streamDrafts.ts b/frontend/src/drafts/streamDrafts.ts
+index be406e2..4c80b7c 100644
+--- a/frontend/src/drafts/streamDrafts.ts
++++ b/frontend/src/drafts/streamDrafts.ts
+@@ -20,6 +20,20 @@ export interface Check {
+   preview: Partial<Draft>
+ }
+ 
++/** The saved campaign. An approval is only for this version and these numbers. */
++export interface Campaign {
++  id: number
++  version: number
++  bySms: number
++  byEmail: number
++}
++
++export interface FinishedDrafts {
++  draft: Draft
++  check: Check
++  campaign: Campaign
++}
++
+ const apiErrors = [
+   'model_changed',
+   'brief_refused',
+@@ -31,6 +45,13 @@ const apiErrors = [
+   'draft_too_long',
+   'brief_empty',
+   'invalid_request',
++  'unknown_campaign',
++  'old_version',
++  'brief_changed',
++  'not_ready',
++  'recipients_changed',
++  'not_approved',
++  'already_started',
+ ] as const
+ 
+ export type DraftError = (typeof apiErrors)[number] | 'disconnected'
+@@ -54,7 +75,7 @@ export async function streamDrafts(
+   request: DraftsRequest,
+   signal: AbortSignal,
+   watcher: Watcher,
+-): Promise<{ draft: Draft; check: Check } | { error: DraftError }> {
++): Promise<FinishedDrafts | { error: DraftError }> {
+   try {
+     const response = await fetch('/api/drafts', {
+       method: 'POST',
+diff --git a/frontend/src/drafts/useApproval.ts b/frontend/src/drafts/useApproval.ts
+new file mode 100644
+index 0000000..574b4db
+--- /dev/null
++++ b/frontend/src/drafts/useApproval.ts
+@@ -0,0 +1,88 @@
++import { computed, onUnmounted, readonly, ref } from 'vue'
++import { knownError, type Campaign, type Check, type DraftError } from './streamDrafts'
++
++// A little longer than the API takes at most, which is 10 seconds.
++const timeout = 12_000
++
++/** Approving, canceling and starting wait for the API. Only the API decides what a campaign is. */
++type State = 'open' | 'approving' | 'approved' | 'canceling' | 'starting' | 'started'
++
++/** What the marketer has to approve instead, because the recipients have changed. */
++export interface Changed {
++  check: Check
++  campaign: Campaign
++}
++
++/** Lets the marketer approve and start the campaign on the page. */
++export function useApproval() {
++  const state = ref<State>('open')
++  const error = ref<DraftError>()
++  let request: AbortController | undefined
++
++  async function approve(campaign: Campaign, brief: string): Promise<Changed | undefined> {
++    const failure = await send('approving', 'POST', `${campaign.id}/approval`, { version: campaign.version, brief })
++    if (!failure) {
++      state.value = 'approved'
++      return
++    }
++    state.value = 'open'
++    if (failure.error === 'recipients_changed' && failure.check && failure.campaign) {
++      return { check: failure.check, campaign: failure.campaign }
++    }
++  }
++
++  async function cancel(campaign: Pick<Campaign, 'id'>) {
++    const failure = await send('canceling', 'DELETE', `${campaign.id}/approval`)
++    if (!failure) state.value = 'open'
++    else state.value = failure.error === 'already_started' ? 'started' : 'approved'
++  }
++
++  async function start(campaign: Pick<Campaign, 'id' | 'version'>) {
++    const failure = await send('starting', 'POST', `${campaign.id}/start`, { version: campaign.version })
++    if (!failure) state.value = 'started'
++    else state.value = failure.error === 'not_approved' || failure.error === 'old_version' ? 'open' : 'approved'
++  }
++
++  /** Returns nothing if the API has done it. */
++  async function send(next: State, method: string, path: string, body?: object): Promise<Failure | undefined> {
++    state.value = next
++    error.value = undefined
++    const controller = new AbortController()
++    request = controller
++    const timer = setTimeout(() => controller.abort(), timeout)
++    const failure = await ask(method, path, body, controller.signal)
++    clearTimeout(timer)
++    error.value = failure?.error
++    return failure
++  }
++
++  onUnmounted(() => request?.abort())
++
++  return {
++    state: readonly(state),
++    error: readonly(error),
++    /** Whether the texts and the brief must stay as they are. */
++    locked: computed(() => state.value !== 'open'),
++    approve,
++    cancel,
++    start,
++  }
++}
++
++type Failure = { error: DraftError } & Partial<Changed>
++
++async function ask(method: string, path: string, body: object | undefined, signal: AbortSignal): Promise<Failure | undefined> {
++  try {
++    const response = await fetch(`/api/campaigns/${path}`, {
++      method,
++      signal,
++      ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
++    })
++    if (response.status === 204) return
++    const answer = await response.json()
++    return { ...answer, ...knownError(answer) }
++  } catch {
++    // No connection, canceled, or not JSON.
++  }
++  return { error: 'disconnected' }
++}
+diff --git a/frontend/src/drafts/useDrafts.ts b/frontend/src/drafts/useDrafts.ts
+index 2a5c843..c336d45 100644
+--- a/frontend/src/drafts/useDrafts.ts
++++ b/frontend/src/drafts/useDrafts.ts
+@@ -1,6 +1,6 @@
+ import { computed, onMounted, onUnmounted, readonly, ref, shallowReadonly, shallowRef } from 'vue'
+-import { checkDraft } from './checkDraft'
+-import { streamDrafts, type Check, type Draft, type DraftError, type DraftsRequest, type Part } from './streamDrafts'
++import { saveDraft } from './saveDraft'
++import { streamDrafts, type Campaign, type Check, type Draft, type DraftError, type DraftsRequest, type Part } from './streamDrafts'
+ 
+ // Both are a little longer than the API takes at most, which is 60 and 10 seconds.
+ const writeTimeout = 65_000
+@@ -30,12 +30,13 @@ export function useDrafts() {
+     return original !== undefined && (Object.keys(original) as Part[]).some((part) => draft.value[part] !== original[part])
+   })
+   const error = ref<DraftError>() // only for "uncheckable" and "failed"
+-  let details: DraftsRequest
++  const campaign = shallowRef<Campaign>() // as saved by the API, which can be older than the texts
++  let version = 0 // of the texts on the page. A late request can't replace a newer one.
+   let request: AbortController | undefined
+   let timer: ReturnType<typeof setTimeout> | undefined
+ 
+-  async function start(latest: DraftsRequest) {
+-    details = latest
++  async function start(details: DraftsRequest) {
++    campaign.value = undefined
+     draft.value = { ...nothing }
+     written.value = undefined
+     check.value = undefined
+@@ -57,8 +58,7 @@ export function useDrafts() {
+     } else {
+       draft.value = { ...result.draft }
+       written.value = result.draft
+-      check.value = result.check
+-      state.value = 'checked'
++      show(result)
+     }
+   }
+ 
+@@ -70,18 +70,26 @@ export function useDrafts() {
+ 
+   async function checkAgain() {
+     begin('checking')
+-    const { brief, audience } = details
+-    const result = await send(checkTimeout, (signal) => checkDraft({ brief, audience, draft: draft.value }, signal))
++    const { id } = campaign.value!
++    const request = { version: ++version, draft: draft.value }
++    const result = await send(checkTimeout, (signal) => saveDraft(id, request, signal))
+     if (!result) return
+     if ('error' in result) {
+       error.value = result.error
+       state.value = 'uncheckable'
+     } else {
+-      check.value = result
+-      state.value = 'checked'
++      show(result)
+     }
+   }
+ 
++  /** Shows what the API says about exactly the texts on the page. */
++  function show(latest: { check: Check; campaign: Campaign }) {
++    check.value = latest.check
++    campaign.value = latest.campaign
++    version = latest.campaign.version
++    state.value = 'checked'
++  }
++
+   function begin(next: State) {
+     stop()
+     error.value = undefined
+@@ -119,9 +127,11 @@ export function useDrafts() {
+     state: readonly(state),
+     check: shallowReadonly(check),
+     error: readonly(error),
++    campaign: shallowReadonly(campaign),
+     edited,
+     start,
+     edit,
+     checkAgain,
++    show,
+   }
+ }
+diff --git a/frontend/src/style.css b/frontend/src/style.css
+index e115232..49678cb 100644
+--- a/frontend/src/style.css
++++ b/frontend/src/style.css
+@@ -49,6 +49,17 @@ button {
+   cursor: pointer;
+ }
+ 
++button.secondary {
++  border: 1px solid var(--border);
++  background: #ffffff;
++  color: var(--text);
++}
++
++textarea:read-only {
++  background: #f4f5f7;
++  color: var(--neutral);
++}
++
+ button:disabled {
+   opacity: 0.5;
+   cursor: default;

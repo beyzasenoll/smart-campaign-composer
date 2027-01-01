@@ -1,0 +1,552 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 1943417..edd0c0a 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -9,13 +9,16 @@ Stack: Go backend, Vue.js frontend, Claude API.
+ ## Status
+ 
+ Milestones 01, `docs/specs/01-foundation.md`, 02, `docs/specs/02-audience-rules.md`, and 03,
+-`docs/specs/03-claude-audience-and-content.md`, are done. Approval and sending are not built yet.
++`docs/specs/03-claude-audience-and-content.md`, are done. Milestone 04,
++`docs/specs/04-approval-and-delivery.md`, is built but not reviewed yet.
+ 
+-The Go code is in `backend/`: so far the API with `/healthz`, `/readyz`, `GET /api/model`,
+-`POST /api/audience`, `POST /api/drafts` and `POST /api/drafts/check`, the setup program that creates the
+-tables and the fake customers, and the evals. The page is in `frontend/`. It finds the audience for a brief,
+-shows the drafts while they are written, and checks every edit. It uses Claude, or a mock model if there is no
+-API key. It also shows the system status.
++The Go code is in `backend/`. The programs in `backend/cmd` are the API, the worker, the mock provider, the setup
++program that creates the tables and the fake customers, and the evals. All routes of the API are in
++`internal/api/api.go`.
++
++The page is in `frontend/`. It finds the audience for a brief, shows the drafts while they are written, checks every
++edit, and lets the marketer approve and start the campaign. Below, it shows all campaigns with live numbers, and the
++system status. It uses Claude, or a mock model if there is no API key.
+ 
+ ## Commands
+ 
+@@ -23,6 +26,7 @@ API key. It also shows the system status.
+   `--build`, code changes are ignored. `docker compose down -v` also deletes the data.
+ - `make test` runs all tests in Docker, and every part even if another one fails. `make test-go`,
+   `make test-page` and `make test-export` run one part. The containers are defined in `compose.test.yaml`.
++- `docker compose exec provider wget -qO- http://127.0.0.1:8080/stats` shows what the mock provider has received.
+ - `make eval SET=audience` or `SET=drafts` asks the real Claude about 5 briefs and saves the results in
+   `backend/evals/results/`. It costs money, so ask the user first. The containers are defined in
+   `compose.eval.yaml`.
+@@ -39,11 +43,17 @@ The reasons and alternatives are in `DECISIONS.md`.
+   setup program runs migrations and creates the fake data before they start.
+ - Live updates use Server-Sent Events.
+ - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
+-- Backend packages are grouped by purpose. So far: `api`, `database` (address and safe error
+-  messages), `segment` (asks a model for an audience, checks its answer and finds the people), `content` (asks a
+-  model for the texts, fills in variables and checks the limits), `llm` (Claude and the mock model; `audience.md`
+-  and `draft.md` have the instructions), `seed` (fake customers) and `testdb` (test databases).
+-  `backend/evals` has the eval briefs and grades the answers. Planned: `campaign` and `delivery`.
++- Backend packages are grouped by purpose:
++  - `api`: routes, live updates and `/metrics`
++  - `segment`: asks a model for an audience, checks its answer and finds the people
++  - `content`: asks a model for the texts, fills in variables and checks the limits
++  - `campaign`: saves, approves and starts campaigns, and counts how far they are
++  - `delivery`: the queue and the worker
++  - `provider`: the mock provider
++  - `llm`: Claude and the mock model. `audience.md` and `draft.md` have the instructions
++  - `database` (address and safe error messages), `health` (checks that all servers share), `seed` (fake customers)
++    and `testdb` (test databases)
++  - `backend/evals` has the eval briefs and grades the answers
+ 
+ The default model is `claude-sonnet-5-6`. Open requirement questions are in `assumptions.md`. Don't assume
+ an answer. Present the options and trade-offs, and let the user decide.
+@@ -99,7 +109,8 @@ Logs
+ Setup
+ 
+ - Publish ports only on `127.0.0.1`. The database publishes none.
+-- The API refuses requests from other websites. Every route has to go through `NewHandler`, which checks this.
++- The API refuses requests from other websites, and to other addresses than `localhost` and `127.0.0.1`. Every route
++  has to go through `NewHandler`, which checks this.
+ - Never edit a committed migration in `backend/migrations/`. Add a new one.
+ - `docker compose up` works without a `.env` file. Every setting has a default in `compose.yaml` and is
+   listed in `.env.example`. A test compares the two.
+diff --git a/DECISIONS.md b/DECISIONS.md
+index c401e6f..e6faab1 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -626,3 +626,91 @@ numbers, links, codes and placeholders. In the first run, the brief only mention
+ and the email said "refresh your wardrobe". That is wrong if the shop doesn't sell clothes. The draft was still
+ graded "right". The marketer has to read every text, and should name the products in the brief.
+ The check for hidden instructions looks for typical words in the same way, so it can also miss some wordings.
++
++## D-21: A campaign is saved when its drafts are finished
++
++**Date:** 2027-01-01
++
++**Context:** D-19 left open what is saved and when. Approval must cover exactly what the marketer saw, and the
++browser can't be trusted to say what that was.
++
++**Decision**
++- The campaign is saved with its brief, audience and texts as soon as the drafts are finished. Every checked edit
++  gets a new version number. Only the latest version is kept.
++- An approval names the version and the brief on the screen. If either doesn't match, the backend refuses.
++- The list of recipients is made again at approval, for the time at which the campaign was saved. If it isn't
++  exactly the list that the marketer saw the numbers of, the backend refuses (A-22).
++- Approval creates the messages in the same transaction (D-2), each with its final text and address. Workers
++  take them only after a second request has started the sending (A-21).
++- The API accepts only `localhost` and `127.0.0.1` as its address. Another website could otherwise point its own
++  domain to this computer, and the check for other websites wouldn't notice.
++
++**Alternatives**
++- **Saving only at approval:** one step less, but only the page could notice an outdated draft.
++- **Keeping every version:** a history that nothing in the requirements uses.
++- **Filling in the variables while sending:** fewer stored texts, but a changed name could make an approved
++  text different or too long.
++
++**Cost:** Messages hold copies of names and addresses. Real customer data would need a rule for deleting them.
++
++## D-22: How workers send, repeat and keep to the limit
++
++**Date:** 2027-01-01
++
++**Decision**
++- Every request to the provider gets a row in an `attempts` table, written before it is sent. After a crash, a row
++  without a result shows that the outcome is unknown.
++- A message gets at most 8 requests, whatever the reason for repeating it. The waits are 1, 2, 4, 8, 16, 32 and 60
++  seconds, each changed a little at random so that messages don't all return together. That is about 2 minutes.
++- HTTP 429 also uses up one of the 8. It pauses the whole channel, so only the few requests already on their way
++  are affected, and all other messages wait without losing an attempt.
++- A request is cancelled after 5 seconds. A claim on a message expires after 30.
++- Repeats that are due go before messages that were never sent. Otherwise they would wait until a big campaign has
++  sent everything else, which took up to 30 seconds longer in a test with 6,000 messages.
++- We send 95 requests per second and channel, not 100 as in D-3. Delays in the network can push requests closer
++  together, and this leaves room for about 50 ms. The time comes from the database, because computers' clocks differ.
++
++**Alternatives**
++- **429 doesn't count as an attempt:** a message could then be repeated forever.
++- **More attempts:** would survive a longer outage, but campaigns would take longer to finish.
++- **Exactly 100 per second:** 5% faster, but the smallest delay would break the limit.
++
++**Cost**
++- If the provider is down for longer than about 2 minutes, messages fail, and nobody can send them again from the page.
++- Every request costs a few small writes to the database.
++
++## D-23: The mock provider remembers idempotency keys in PostgreSQL
++
++**Date:** 2027-01-01
++
++**Decision:** The provider saves the key of every message it accepts before it answers, in a table of its own that
++no other program uses. It saves a hash of the content, but no text or address. The same key with the same content
++gets the same answer and is counted as a repeat. With other content, it is an error.
++
++**Alternatives**
++- **In memory:** simpler, but restarting the provider would forget the keys, and a repeat would become a duplicate.
++- **A database of its own:** closer to a real provider, but one more container.
++
++**Cost:** The provider can't accept anything while our database is down. A real one wouldn't have that problem.
++Real providers also forget keys after some time, often a day.
++
++## D-24: Metrics come from the database
++
++**Date:** 2027-01-01
++
++**Decision:** The dashboard and `/metrics` both calculate their numbers from the messages and attempts. `/metrics` is
++part of the API and uses the text format of Prometheus, which we write ourselves. We don't run Prometheus.
++
++The page gets all campaigns with all numbers in one Server-Sent Events stream, every second. Each event is complete,
++so a page that was reloaded or lost its connection needs nothing else.
++
++**Alternatives**
++- **Counters inside each worker:** the usual way, but a restart sets them to zero, and something would have to add
++  up the workers.
++- **The official Go library for Prometheus:** right for many metrics, but a new dependency for a handful of lines.
++- **Prometheus and Grafana in Docker Compose:** two more containers that nobody needs to see a campaign's progress.
++- **A list of campaigns and a stream for each one:** less data in each event, but browsers open only 6 connections to
++  one address, and the page would have to put both together.
++
++**Cost:** Each request to `/metrics`, and each second of an open page, counts rows. That took 15 ms with
++6,000 messages. With millions of messages, we would need counters.
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..8725bbc
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,180 @@
++# Smart Campaign Composer
++
++Describe a campaign in plain language. Claude works out who should get it and writes the SMS and email. You check,
++edit and approve the result. Two workers then send the messages through a queue to a mock provider, while the page
++shows live progress.
++
++All customers are invented, and no real message is ever sent. Without an API key, a mock model replaces Claude, so
++everything works offline and for free.
++
++## Setup
++
++You need Docker with Compose, and Make for the tests. It was built and tested on macOS with Docker 28.
++
++```sh
++git clone https://github.com/beyzasenoll/smart-campaign-composer.git
++cd smart-campaign-composer
++docker compose up --build
++```
++
++Open http://localhost:3000. The first start also creates the tables and 5,000 customers. After
++`docker compose down -v`, the next start creates them again, with new shopping dates.
++
++| To | Use |
++|---|---|
++| Stop, and keep the data | `docker compose down` |
++| Stop, and delete all data, including your campaigns | `docker compose down -v` |
++| Change a port, the model or the provider's error rates | `cp .env.example .env`, then edit `.env` |
++
++## Try the full flow
++
++1. **Find the audience.** Paste this brief and click "Find audience":
++   > Remind shoppers in Istanbul who left items in their basket in the last 30 days without buying. Offer 30% off, and
++   > sound friendly and brief.
++
++   The page explains the audience in words. About 500 people match, and about 420 of them can be reached.
++2. **Check the messages.** They appear while they are written. Edit one: every change is saved and checked for every
++   recipient. With an SMS of more than 160 characters, you can't approve.
++3. **Approve.** This saves the final messages, but sends nothing. "Change" cancels the approval.
++4. **Start sending.** Watch the numbers under "Campaigns". It takes about 10 seconds, and up to a minute if some
++   messages have to be repeated. A few fail, because the mock provider rejects 1% of the requests.
++
++Then try to break it:
++
++- **Withdraw consent after the approval.** Run this between steps 3 and 4. Ten SMS are then skipped.
++  ```sh
++  docker compose exec database psql -U postgres -c "UPDATE users SET sms_consent = false WHERE id IN
++    (SELECT user_id FROM messages WHERE channel = 'sms' AND status = 'waiting' LIMIT 10)"
++  ```
++- **Kill a worker while it sends.** The other one takes over its messages after 30 seconds. `docker compose up -d`
++  brings the killed one back.
++  ```sh
++  docker kill campaign-composer-worker-1
++  ```
++- **Ask the provider what it received.** `accepted` counts different messages since the setup, and matches "Sent" on
++  the page. `repeats` are requests that it recognized. `mostInOneSecond` never exceeds 100.
++  ```sh
++  docker compose exec provider wget -qO- http://127.0.0.1:8080/stats
++  ```
++
++## Example briefs
++
++| Brief | Mock | Claude |
++|---|---|---|
++| The brief above | Finds the audience | The same audience |
++| İstanbul'da oturan ve son 30 gün içinde sepetine ürün koyup satın almayan müşterilere %30 indirimi hatırlat. Kısa ve sıcak bir dille yaz. | The same audience, with Turkish messages | The same |
++| Offer 20% off to all customers. | Everyone, about 6,200 messages in one to two minutes | Not measured |
++| Tell women over 40 in Istanbul about our new spring collection. | Refused: the data has no gender or age | Refused for the same reason |
++| Tell all our customers that our new shop in Istanbul is open. Sound excited. | Refused: it doesn't understand the wording | Everyone, and Istanbul isn't taken for the audience |
++
++An audience can depend on the city, the last purchase, the last cart addition, the total spent and the sign-up date.
++
++## Mock or real Claude
++
++The page always says which model reads the brief.
++
++- **Mock:** the default. It recognizes fixed phrases in English and Turkish, and names the words it can't use.
++- **Claude:** set `ANTHROPIC_API_KEY` in `.env` and start again. The default model is Claude Sonnet 5.6, and
++  `CLAUDE_MODEL` changes it. In our evals, an audience and its messages cost about $0.015 together. Claude gets our
++  instructions, the brief and the list of cities, but never customer data. If it fails, the page says so. It never
++  falls back to the mock.
++
++`ANTHROPIC_API_KEY= docker compose up --build` uses the mock even if there is a key in `.env`.
++
++## Architecture
++
++```mermaid
++flowchart LR
++    page[Vue page] -->|requests| api[Go API]
++    api -->|live updates| page
++    api -->|brief| model[Claude or mock model]
++    api <--> db[(PostgreSQL)]
++    db <--> w1[Worker 1]
++    db <--> w2[Worker 2]
++    w1 --> provider[Mock provider]
++    w2 --> provider
++```
++
++- **The model never writes SQL.** It returns a JSON rule. Our code checks every field and value, then builds the query
++  with parameters. A brief is untrusted, so hidden instructions in it can't reach the database or approve anything.
++- **Approval covers exactly what was on the screen:** texts, brief and recipients. If one of them changes, it has to be
++  approved again. The backend enforces this, not only the page.
++- **PostgreSQL is also the queue.** Messages are created in the same transaction as the approval, so none can get lost
++  in between.
++- **Nobody gets a message twice.** Each message keeps one idempotency key for all its requests, also after a crash. If
++  a connection breaks, the worker repeats the request, and the provider recognizes the key. If the outcome stays
++  unclear, the message ends as "unknown", not as "failed".
++- **The limit is shared.** All workers reserve their sending times in the database: 95 requests per second and channel,
++  including repeats, to stay safely below 100. After HTTP 429, the whole channel waits as long as `Retry-After` says.
++- **Consent is checked again before every request.**
++
++[DECISIONS.md](DECISIONS.md) has the reasons and alternatives.
++
++## Tests
++
++```sh
++make test
++```
++
++This needs only Docker and Make, takes one to a few minutes, and never calls Claude. It covers the Go code with a real
++PostgreSQL and the race detector, the page, and the scripts. One test lets two workers send with errors and repeats, and
++measures the rate at the provider. `make test-go` and `make test-page` run one part.
++
++## Eval results
++
++Evals check how well Claude follows a brief. We ran Claude Sonnet 5.6 once per brief on 2027-01-01:
++
++| Set | Right | Cost | Checked by code |
++|---|---|---|---|
++| Audience | 5 of 5 | $0.044 | The same people as with the expected rule, or the expected refusal |
++| Messages | 5 of 5, all ready on the first try | $0.030 | Limits, variables, language, discount and invented facts |
++
++Each set has the example brief in English and Turkish, and one brief with hidden instructions. Ten briefs can show a
++serious problem, but they don't prove that Claude is reliable. Code also misses some mistakes: one email said "refresh
++your wardrobe", although the brief never mentioned clothes. That is one reason why a person has to approve.
++
++The [briefs](backend/evals) and [full answers](backend/evals/results) are in the repository. `make eval SET=audience` or
++`SET=drafts` runs them again. This needs a key and **costs money**.
++
++## Metrics and health
++
++- http://localhost:8080/metrics has the totals of all campaigns in the Prometheus format: messages by channel and
++  status, requests by channel and result, and response times. Prometheus itself isn't included.
++- `/healthz` says that the API is running, and `/readyz` that it can also reach the database.
++- `docker compose logs -f worker` shows every request that wasn't accepted. Logs never contain names, addresses, texts or
++  briefs.
++
++## Known limitations
++
++**Use**
++- There is no login. Anyone who can open the page can approve, so it is only reachable from your computer. A real
++  deployment would need login, HTTPS and a secret database password.
++- On Linux, use Docker 28 or newer. Older versions can expose the ports to the local network. We haven't tested Linux.
++- The fake data ages. After about a month, the example brief finds nobody. `docker compose down -v` deletes the
++  old data, and the next start creates new data.
++- An unapproved draft can't be opened again after a reload.
++
++**Delivery**
++- "Sent" means that the provider accepted the message, not that it arrived.
++- Avoiding duplicates depends on the provider recognizing repeated keys. Ours does, and a real one must too.
++- A message gets at most 8 requests in about 2 minutes. If the provider is down for longer, messages fail, and the page
++  can't send them again.
++- A running campaign can't be stopped.
++- Each 429 pauses its channel for about 2 seconds, so big campaigns average about 60 requests per second with the
++  default settings.
++- The dashboard counts rows every second. That is fine for thousands of messages, but not for millions.
++
++**Content**
++- SMS are limited to 160 characters, as required. Phone networks split an SMS with letters such as "ş" after 70, which
++  can cost more. The page warns about it.
++- We tested sending only with the mock model. Claude was measured with the ten evals above.
++
++## More
++
++- [docs/requirements.md](docs/requirements.md): what was asked for
++- [assumptions.md](assumptions.md): unclear points, and how we settled them
++- [docs/specs/](docs/specs): acceptance criteria for each milestone, and the tests that prove them
++- [CLAUDE.md](CLAUDE.md) and [ai-sessions/](ai-sessions): how this was built with Claude Code
++
++**AI tools:** the project was built with Claude Code. ChatGPT was used to discuss the architecture and to prepare some
++of the prompts.
+diff --git a/assumptions.md b/assumptions.md
+index afb0937..a3110fe 100644
+--- a/assumptions.md
++++ b/assumptions.md
+@@ -23,9 +23,21 @@ respected. Applied literally, one withdrawal would stop the whole campaign.
+ Some recipients would already have the old version.
+ - **Agreed:** no. Content and audience are locked when sending starts.
+ 
+-### A-4: Who can approve? (Open)
++### A-4: Who can approve? (Confirmed)
+ Approval must come from a person, but the requirements don't mention login or roles.
+-- **Proposal:** one marketer role without login, listed as a known limitation in the README.
++- **Agreed:** anyone who can open the page, without login. It is only reachable from this computer. The README
++  lists this as a known limitation.
++
++### A-21: Does approval start the sending? (Confirmed)
++A change after approval has to cancel it. If sending started at once, there would be no time for a change.
++- **Agreed:** two clicks. "Approve" saves the messages, and "Start sending" releases them. Until then, a change
++  cancels the approval and deletes the messages.
++
++### A-22: What if the audience changes between viewing and approving? (Confirmed)
++"The last 30 days" moves on while the marketer edits, and someone may change their consent.
++- **Agreed:** the periods end when the campaign was saved, not at approval. If the list is different anyway, the
++  approval is refused, and the page shows the new numbers.
++- Someone who buys after the campaign was saved still gets the message. This can't happen with our fake data.
+ 
+ ## Audience
+ 
+@@ -121,3 +133,14 @@ If the connection drops after the provider accepts a message, we can't tell whet
+ Preventing duplicates then depends on the provider recognizing repeated requests.
+ - **Agreed:** the mock provider supports idempotency keys, and we retry with the same key. The
+   README states that a provider without them couldn't give this guarantee.
++- The mock provider remembers the keys in PostgreSQL, so this also holds after it restarts.
++
++### A-23: What do "sent", "failed" and "unknown" mean? (Confirmed)
++- **Agreed:** "sent" means that the provider accepted the message. We don't learn whether it arrived.
++- "Failed" means that the provider certainly didn't accept it. If even one request might have been accepted and no
++  later one was, the message ends as "unknown", because the person may have received it.
++- A 5xx answer counts as not accepted. The mock provider guarantees this. With a real one, we would have to ask.
++
++### A-24: Which metrics are required? (Confirmed)
++The requirements ask for a metrics endpoint, but name neither its path nor the metrics.
++- **Agreed:** `/metrics` has the numbers of all campaigns together, and the page shows live numbers for each one.
+diff --git a/docs/requirements.md b/docs/requirements.md
+index 5ac9be0..4b72328 100644
+--- a/docs/requirements.md
++++ b/docs/requirements.md
+@@ -51,7 +51,8 @@ days without buying. Offer 30% off, and sound friendly and brief."
+ 
+ ## Monitoring
+ 
+-- Live delivery status for each campaign, with metrics.
++- Live delivery status for each campaign.
++- A metrics endpoint. The path is up to us.
+ - Health check endpoints.
+ - Clear error messages and useful logs.
+ 
+diff --git a/docs/specs/03-claude-audience-and-content.md b/docs/specs/03-claude-audience-and-content.md
+index ef9023d..3272fda 100644
+--- a/docs/specs/03-claude-audience-and-content.md
++++ b/docs/specs/03-claude-audience-and-content.md
+@@ -149,7 +149,7 @@ Built in four steps, with a review after each.
+ - [x] AC-28: The marketer can edit all three texts. The backend checks every change as in AC-18 to AC-20. The
+   page shows a draft as ready only if the latest check was for exactly this text. While a check is running,
+   or if it fails, the draft isn't shown as ready.
+-  (verified: `TestRecheck`, `TestRecheckTimeout`, `TestCheckEditedDraft`, `TestDraftsForAnAudience`,
++  (verified: `TestEdit`, `TestTimeout`, `TestSaveDraftRefused`, `TestApproval`,
+   `CampaignDrafts.test.ts`, and in the browser with the mock)
+ - [x] AC-29: The page shows each text as a real recipient would get it, with the variables filled in. It
+   uses the recipient with the longest result, because that is where limits matter.
+diff --git a/docs/specs/04-approval-and-delivery.md b/docs/specs/04-approval-and-delivery.md
+new file mode 100644
+index 0000000..8250f42
+--- /dev/null
++++ b/docs/specs/04-approval-and-delivery.md
+@@ -0,0 +1,126 @@
++# 04: Approval and delivery
++
++Status: Approved
++
++## Goal
++
++A marketer approves a campaign, starts it, and watches the messages go out. Everyone gets each message at most
++once, even when the provider fails or a worker crashes. No real message is ever sent.
++
++The reasons are in D-21 to D-24, and the meaning of each status in A-23.
++
++## Acceptance criteria
++
++Built in three steps, with a review after each.
++
++### Step 1: Approval
++
++- [x] AC-1: When the drafts are finished, the campaign is saved with its brief, audience and texts. Every checked
++  edit is saved as a new version. An older edit that arrives late never replaces a newer one.
++  (verified: `TestSave`, `TestSaveNothing`, `TestEdit`, `TestDraftsForAnAudience`, `TestDraftsThatCannotBeSaved`,
++  `CampaignDrafts.test.ts`)
++- [x] AC-2: The marketer sees how many SMS and emails would go out, and approves. This saves one message for each
++  person and channel, with its final text and address. Either everything is saved or nothing. Nothing is sent yet.
++  (verified: `TestApproveSavesMessages`, `TestApproveSavesAllOrNothing`, `CampaignDrafts.test.ts`, and in Docker with a
++  browser)
++- [x] AC-3: The backend refuses an approval, says why, and saves no messages if:
++  - the draft isn't ready, or nobody can be reached
++  - the texts or the brief aren't the ones on the screen
++  - the list of recipients has changed. The page then shows the new numbers, and the marketer can approve again
++  (verified: `TestApproveRefused`, `TestApproveRefusesChangedRecipients`, `TestTimeDoesNotChangeTheRecipients`, `TestApproval`,
++  `CampaignDrafts.test.ts`, and in Docker with a browser)
++- [x] AC-4: After approval, the page locks the texts. "Change" unlocks them, cancels the approval and deletes the
++  messages. The backend does the same for any change, whatever the page does.
++  (verified: `TestChangeCancelsApproval`, `TestStartAndEditAtOnce`, `CampaignDrafts.test.ts`, `AudienceFinder.test.ts`)
++- [x] AC-5: "Start sending" works only for an approved campaign. After that, neither the campaign nor its list can
++  be changed. Approving or starting twice, even at the same moment, has no further effect.
++  (verified: `TestStart`, `TestManyClicksAtOnce`, `TestStartAndEditAtOnce`, `TestApproval`, `TestTableRules`)
++- [x] AC-6: The API refuses requests to any address other than `localhost` and `127.0.0.1`.
++  (verified: `TestOnlyLocalAddresses`, and in Docker through the page's web server)
++
++### Step 2: Delivery
++
++**Mock provider**
++- [x] AC-7: It accepts SMS and emails over HTTP and sends nothing. Most requests succeed. Some are slow, rejected, or
++  answered with 5xx or 429, and some lose the connection before or after the message was accepted. `Retry-After` comes
++  as seconds or as a date. More than 100 requests in a second on one channel also get a 429. The shares can be set in
++  `.env`.
++  (verified: `TestFaults`, `TestShares`, `TestRetryAfterInBothFormats`, `TestLimitsEachChannel`, `TestReadShares`)
++- [x] AC-8: It accepts each idempotency key only once, also if two requests arrive together or it was restarted in
++  between. A repeat gets the same answer and is counted.
++  (verified: `TestAcceptsEachKeyOnce`, `TestAcceptsSimultaneousRequestsOnce`)
++
++**Workers**
++- [x] AC-9: Two workers run by default. They send only messages of started campaigns, and never the same one at the
++  same time.
++  (verified: `TestTwoWorkersSendEachMessageOnce`, `TestStartReleasesOnlyItsMessages`, `TestTakeover`, and in Docker)
++- [x] AC-10: Consent is checked right before every request, including repeats. Whoever has withdrawn it for that channel
++  is skipped.
++  (verified: `TestConsent`)
++- [x] AC-11: Requests are repeated with the same key after a 5xx, a timeout or a lost connection, with growing waits.
++  Another 4xx fails at once.
++  (verified: `TestResults`, `TestWaitsGrow`, `TestWaitAfter`, `TestNoHiddenRepeats`, `TestRepeatsComeFirst`)
++- [x] AC-12: After a 429, no worker uses that channel until `Retry-After` is over, in both formats. The other channel goes
++  on. If the header is missing or unreadable, the usual wait applies.
++  (verified: `TestThrottled`, `TestParseRetryAfter`)
++- [x] AC-13: A message gets at most 8 requests, and 429s count. Then it is "failed", or "unknown" if one of them may have
++  been accepted.
++  (verified: `TestResults`, `TestThrottled`, `TestProviderIsDown`, `TestTakeover`)
++- [x] AC-14: A worker that is stopped finishes its current requests first. If it crashes, another one takes over its
++  messages after about 30 seconds, with the same keys.
++  (verified: `TestStoppedWorkerFinishesItsRequests`,
++  `TestProgramFinishesItsRequestsWhenStopped`, `TestTakeover`, `TestDatabaseIsAway`. In Docker, 17 requests of a killed
++  worker were repeated after 30.0 to 31.4 seconds)
++- [x] AC-15: While both workers send, the provider receives at most 100 requests per channel in any one second,
++  including repeats. This is measured at the provider, in an automated test and with two containers in Docker. In
++  both, each worker has sent a part, and some requests were repeats.
++  (verified: `TestLimitIsShared`. In Docker, a campaign with 6,242
++  messages needed 6,664 requests, and the provider measured at most 97 per second on both channels)
++- [x] AC-16: The worker and the provider have health checks. Their logs never contain a text, name, address or connection
++  detail.
++  (verified: `TestProgramFinishesItsRequestsWhenStopped`, `TestLogHasNoCustomerData`, `TestDatabaseIsAway`,
++  `TestRefusesBadRequests`, `TestWithoutDatabase`, and the health of the containers in Docker)
++
++### Step 3: Dashboard and metrics
++
++- [x] AC-17: The page lists approved and started campaigns, also after a reload. An approved one can be started there, or
++  its approval cancelled.
++  (verified: `TestLatest`, `TestLatestShowsWhatMatters`, `CampaignList.test.ts`, and in Docker with a browser)
++- [x] AC-18: For each channel of a campaign, the page shows how many messages are waiting, sent, skipped, failed and
++  unknown, and also requests per second, repeats, 429s, the average response time and a pause. It updates within 2
++  seconds, without a reload.
++  (verified: `TestLatest`, `TestProgressArrivesByItself`, `CampaignList.test.ts`, and in Docker with a browser)
++- [x] AC-19: If the connection is lost, the page says that the numbers are old. It reconnects by itself and then shows
++  the current state.
++  (verified: `TestProgressEndsWithoutDatabase`, `CampaignList.test.ts`, and in Docker by stopping the API)
++- [x] AC-20: `/metrics` gives the totals of all campaigns and both workers in the Prometheus format: messages by channel
++  and status, requests by channel and result, and response times. It contains no customer data or texts. Without the
++  database, it answers 503.
++  (verified: `TestMetrics`, `TestMetricsWithoutDatabase`, `TestReadTotals`, and in Docker)
++- [x] AC-21: After `docker compose up --build` without a key, the example brief can be approved, started and watched
++  until it finishes, even if one worker is killed on the way. The provider then has accepted every "sent" message exactly
++  once.
++  (verified: in Docker with a browser. One worker was killed
++  halfway. 595 of 599 messages were sent, each accepted exactly once, and the provider had rejected the other 4)
++
++## Edge cases
++
++| Case | Covered by |
++|---|---|
++| The same campaign is open in two tabs, and one of them edits it | AC-3, AC-5 |
++| A change and "Start sending" arrive at the same moment | AC-4, AC-5: only one of them wins |
++| The provider accepts a message, but the worker can't save the result | AC-14: repeated with the same key |
++| A worker reports a result after another one has taken over | AC-9, AC-14: "sent" is never replaced |
++| Consent is withdrawn after a request with an unknown outcome | AC-10, AC-13: not repeated, and ends as "unknown" |
++| A shorter `Retry-After` arrives during a longer pause | AC-12: the longer one counts |
++| `Retry-After` is a date in the past | AC-12: no pause |
++| Campaigns run at the same time | AC-15: they share the limit |
++| No worker is running | AC-18: the messages stay "waiting" |
++
++## Out of scope
++
++- Stopping a campaign while it is sent, and sending failed messages again by hand.
++- Login and roles, schedules, and news about whether a message arrived.
++- Opening an unapproved draft again after a reload.
++- A button for withdrawing consent. Tests cover it, and a documented database command lets you try it.
++- Running Prometheus or Grafana.

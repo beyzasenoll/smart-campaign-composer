@@ -1,0 +1,972 @@
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..f87b1de
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,9 @@
++# All settings are optional. To change one, copy this file to .env and edit it there:
++#   cp .env.example .env
++# compose.yaml sets everything else that the programs need.
++
++# The page is at http://localhost:3000
++PAGE_PORT=3000
++
++# The API is at http://localhost:8080
++API_PORT=8080
+diff --git a/.gitignore b/.gitignore
+index 1a783f9..0945972 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -3,3 +3,5 @@
+ !.env.example
+ .claude/settings.local.json
+ .DS_Store
++node_modules/
++dist/
+diff --git a/CLAUDE.md b/CLAUDE.md
+index e233966..a43436d 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -8,7 +8,19 @@ Stack: Go backend, Vue.js frontend, Claude API.
+ 
+ ## Status
+ 
+-Environment setup. There is no application code yet.
++Milestone 01, `docs/specs/01-foundation.md`. The Go code is in `backend/`:
++so far the API with `/healthz` and `/readyz`, and the setup program that creates the tables
++and the fake customers. The page is in `frontend/` and shows the system status.
++
++## Commands
++
++- `docker compose up --build` starts everything: the page on port 3000, the API on 8080. Without
++  `--build`, code changes are ignored. `docker compose down -v` also deletes the data.
++- `make test` runs all tests in Docker, and every part even if another one fails. `make test-go`,
++  `make test-page` and `make test-export` run one part. The containers are defined in `compose.test.yaml`.
++- `npm run dev` in `frontend/` serves the page on port 3000 and passes requests on to an API on port
++  8080.
++- `make export-sessions` copies redacted transcripts to `ai-sessions/`.
+ 
+ ## Architecture
+ 
+@@ -19,7 +31,8 @@ The reasons and alternatives are in `DECISIONS.md`.
+   setup program runs migrations and creates the fake data before they start.
+ - Live updates use Server-Sent Events.
+ - The API uses `net/http`. PostgreSQL is accessed with `pgx` and handwritten SQL.
+-- Backend packages are grouped by purpose: `segment`, `content`, `campaign`, `delivery` and `llm`.
++- Backend packages are grouped by purpose: `api`, `segment`, `content`, `campaign`, `delivery` and
++  `llm`.
+ 
+ Not decided yet: the default Claude model. Open requirement questions are in `assumptions.md`. Don't
+ assume an answer to either. Present the options and trade-offs, and let the user decide.
+@@ -58,8 +71,15 @@ Delivery
+   idempotency key, so the provider can recognize the repeat.
+ - Never send real messages.
+ 
++Logs
++- Never log connection details (password, user, database name, address). Use `database.Reason` or
++  `database.SafeError` instead of the original error.
++
+ Setup
+-- `docker compose up` works without a `.env` file.
++- Ports are open only on `127.0.0.1`. The database has none.
++- Never edit a committed migration in `backend/migrations/`. Add a new one.
++- `docker compose up` works without a `.env` file. Every setting has a default in `compose.yaml` and is
++  listed in `.env.example`. A test compares the two.
+ - `make test` needs only Make and Docker, and runs integration tests too.
+ 
+ ## How we work
+diff --git a/Makefile b/Makefile
+index ff0889b..50d70e7 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,4 +1,17 @@
+-.PHONY: export-sessions
++.PHONY: test test-export test-go test-page export-sessions
++
++test: ## Run all tests in Docker. Every part runs, even if another one fails.
++	@$(MAKE) --no-print-directory --keep-going test-export test-go test-page
++
++test-export: ## Test the transcript export and .env.example
++	docker compose -f compose.test.yaml run --rm --build export-tests
++
++test-go: ## Check and test the Go code
++	trap 'docker compose -f compose.test.yaml down --remove-orphans' EXIT; \
++	docker compose -f compose.test.yaml run --rm --build go-tests
++
++test-page: ## Check and test the page
++	docker compose -f compose.test.yaml run --rm --build page-tests
+ 
+ export-sessions: ## Copy redacted Claude Code transcripts to ai-sessions/
+ 	python3 scripts/export_sessions.py
+diff --git a/compose.test.yaml b/compose.test.yaml
+new file mode 100644
+index 0000000..ec6d695
+--- /dev/null
++++ b/compose.test.yaml
+@@ -0,0 +1,70 @@
++# Everything `make test` needs. Kept apart from the application, so tests never touch its data.
++name: campaign-composer-test
++
++services:
++  export-tests:
++    build:
++      context: scripts
++      dockerfile_inline: |
++        FROM python:3.13-alpine
++        RUN apk add --no-cache git
++    network_mode: none
++    volumes:
++      - ./scripts:/scripts:ro
++      - ./compose.yaml:/project/compose.yaml:ro
++      - ./.env.example:/project/.env.example:ro
++    working_dir: /scripts
++    command: python -B -m unittest -v test_export_sessions test_settings
++
++  go-tests:
++    build:
++      context: backend
++      # Not Alpine: the race detector needs a C compiler.
++      dockerfile_inline: |
++        FROM golang:1.27.5
++        WORKDIR /backend
++        COPY go.mod go.sum ./
++        RUN go mod download
++    networks: [isolated]
++    depends_on:
++      database:
++        condition: service_healthy
++    environment:
++      TEST_DATABASE_URL: postgres://postgres:test@database:5432/postgres
++    volumes:
++      - ./backend:/backend:ro
++      - go-build-cache:/root/.cache/go-build
++    working_dir: /backend
++    # -count=1: Go can't tell that a database changed, so it must not reuse old results.
++    command: sh -c "go vet -tags=integration ./... && go test -race -count=1 -tags=integration ./..."
++
++  page-tests:
++    build:
++      context: frontend
++      dockerfile_inline: |
++        FROM node:24.24.0-alpine
++        WORKDIR /page
++        COPY package.json package-lock.json ./
++        RUN npm ci
++        COPY . .
++    network_mode: none
++    command: npm test
++
++  database:
++    image: postgres:18.7-alpine
++    networks: [isolated]
++    environment:
++      POSTGRES_PASSWORD: test
++    tmpfs: /var/lib/postgresql # in memory, so nothing is left behind
++    healthcheck:
++      # Over TCP, because the image runs a temporary server without TCP while it prepares itself.
++      test: pg_isready -h 127.0.0.1 -U postgres
++      interval: 1s
++      retries: 60
++
++networks:
++  isolated:
++    internal: true # tests can't reach the internet
++
++volumes:
++  go-build-cache:
+diff --git a/compose.yaml b/compose.yaml
+new file mode 100644
+index 0000000..a6951c0
+--- /dev/null
++++ b/compose.yaml
+@@ -0,0 +1,48 @@
++# Starts the whole application: docker compose up
++# Settings are read from .env if it exists. .env.example lists them with the same defaults.
++name: campaign-composer
++
++services:
++  database:
++    image: postgres:18.7-alpine
++    # No ports: only the other containers can connect. That's why a fixed password is fine here.
++    environment:
++      POSTGRES_PASSWORD: local-only
++    volumes:
++      - database:/var/lib/postgresql
++    healthcheck:
++      # Over TCP, because the image runs a temporary server without TCP while it prepares itself.
++      test: pg_isready -h 127.0.0.1 -U postgres
++      interval: 1s
++      retries: 60
++
++  # Creates the tables and the fake customers, then exits.
++  setup:
++    build: backend
++    command: setup
++    environment:
++      DATABASE_URL: &database-url postgres://postgres:local-only@database:5432/postgres?sslmode=disable
++    depends_on:
++      database:
++        condition: service_healthy
++
++  api:
++    build: backend
++    command: api
++    environment:
++      API_ADDR: :8080
++      DATABASE_URL: *database-url
++    ports:
++      - 127.0.0.1:${API_PORT:-8080}:8080 # only from this computer
++    depends_on:
++      setup:
++        condition: service_completed_successfully
++
++  # Doesn't wait for the API, so that it can show when the API is missing.
++  page:
++    build: frontend
++    ports:
++      - 127.0.0.1:${PAGE_PORT:-3000}:8080 # only from this computer
++
++volumes:
++  database:
+diff --git a/frontend/.dockerignore b/frontend/.dockerignore
+new file mode 100644
+index 0000000..f06235c
+--- /dev/null
++++ b/frontend/.dockerignore
+@@ -0,0 +1,2 @@
++node_modules
++dist
+diff --git a/frontend/Dockerfile b/frontend/Dockerfile
+new file mode 100644
+index 0000000..0708c72
+--- /dev/null
++++ b/frontend/Dockerfile
+@@ -0,0 +1,11 @@
++FROM node:24.24.0-alpine AS build
++WORKDIR /page
++COPY package.json package-lock.json ./
++RUN npm ci
++COPY . .
++RUN npm run build
++
++# This variant of nginx doesn't run as root.
++FROM nginxinc/nginx-unprivileged:1.30.6-alpine
++COPY nginx.conf /etc/nginx/conf.d/default.conf
++COPY --from=build /page/dist /usr/share/nginx/html
+diff --git a/frontend/index.html b/frontend/index.html
+new file mode 100644
+index 0000000..b9e7d8c
+--- /dev/null
++++ b/frontend/index.html
+@@ -0,0 +1,13 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="utf-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1" />
++    <link rel="icon" href="data:," />
++    <title>Smart Campaign Composer</title>
++  </head>
++  <body>
++    <div id="app"></div>
++    <script type="module" src="/src/main.ts"></script>
++  </body>
++</html>
+diff --git a/frontend/nginx.conf b/frontend/nginx.conf
+new file mode 100644
+index 0000000..ed6b542
+--- /dev/null
++++ b/frontend/nginx.conf
+@@ -0,0 +1,15 @@
++server {
++    listen 8080;
++    root /usr/share/nginx/html;
++
++    # Docker's own name server.
++    resolver 127.0.0.11 valid=5s;
++
++    location = /readyz {
++        # With a variable, nginx looks up the API on each request. Without one, it looks it up only at
++        # startup, and doesn't start at all while the API is missing.
++        set $api http://api:8080;
++        proxy_pass $api;
++        access_log off; # every open page asks every few seconds
++    }
++}
+diff --git a/frontend/package.json b/frontend/package.json
+new file mode 100644
+index 0000000..9f4fc8d
+--- /dev/null
++++ b/frontend/package.json
+@@ -0,0 +1,22 @@
++{
++  "name": "smart-campaign-composer",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "dev": "vite",
++    "build": "vue-tsc --noEmit && vite build",
++    "test": "vue-tsc --noEmit && vitest run"
++  },
++  "dependencies": {
++    "vue": "3.5.48"
++  },
++  "devDependencies": {
++    "@vitejs/plugin-vue": "6.1.2",
++    "@vue/test-utils": "2.6.0",
++    "jsdom": "31.3.0",
++    "typescript": "6.0.3",
++    "vite": "8.4.6",
++    "vitest": "5.1.2",
++    "vue-tsc": "3.4.5"
++  }
++}
+diff --git a/frontend/src/App.vue b/frontend/src/App.vue
+new file mode 100644
+index 0000000..d897c01
+--- /dev/null
++++ b/frontend/src/App.vue
+@@ -0,0 +1,10 @@
++<script setup lang="ts">
++import SystemStatus from './status/SystemStatus.vue'
++</script>
++
++<template>
++  <main>
++    <h1>Smart Campaign Composer</h1>
++    <SystemStatus />
++  </main>
++</template>
+diff --git a/frontend/src/components/StatusItem.vue b/frontend/src/components/StatusItem.vue
+new file mode 100644
+index 0000000..a3d4e2b
+--- /dev/null
++++ b/frontend/src/components/StatusItem.vue
+@@ -0,0 +1,53 @@
++<script lang="ts">
++export type Tone = 'good' | 'bad' | 'neutral'
++</script>
++
++<script setup lang="ts">
++defineProps<{ label: string; text: string; tone: Tone }>()
++</script>
++
++<!-- One entry of a <dl>: what it is, and how it's doing. The text must make sense without the color. -->
++<template>
++  <div class="status-item">
++    <dt>{{ label }}</dt>
++    <dd :class="tone">{{ text }}</dd>
++  </div>
++</template>
++
++<style scoped>
++.status-item {
++  display: flex;
++  justify-content: space-between;
++  gap: 1rem;
++  padding: 0.75rem 1rem;
++  border: 1px solid var(--border);
++  border-radius: 0.5rem;
++}
++
++dd {
++  margin: 0;
++  font-weight: 600;
++}
++
++dd::before {
++  content: '';
++  display: inline-block;
++  width: 0.6em;
++  height: 0.6em;
++  margin-right: 0.5em;
++  border-radius: 50%;
++  background: currentColor;
++}
++
++.good {
++  color: var(--good);
++}
++
++.bad {
++  color: var(--bad);
++}
++
++.neutral {
++  color: var(--neutral);
++}
++</style>
+diff --git a/frontend/src/main.ts b/frontend/src/main.ts
+new file mode 100644
+index 0000000..fe5bae3
+--- /dev/null
++++ b/frontend/src/main.ts
+@@ -0,0 +1,5 @@
++import { createApp } from 'vue'
++import App from './App.vue'
++import './style.css'
++
++createApp(App).mount('#app')
+diff --git a/frontend/src/status/SystemStatus.test.ts b/frontend/src/status/SystemStatus.test.ts
+new file mode 100644
+index 0000000..91c6b53
+--- /dev/null
++++ b/frontend/src/status/SystemStatus.test.ts
+@@ -0,0 +1,163 @@
++import { mount, type VueWrapper } from '@vue/test-utils'
++import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
++import SystemStatus from './SystemStatus.vue'
++
++const second = 1000
++
++const ready = () => jsonResponse(200, { status: 'ok' })
++const databaseDown = () => jsonResponse(503, { status: 'unavailable' })
++const noConnection = () => Promise.reject(new TypeError('Failed to fetch'))
++// Like a real request that gets no answer, it ends only when it's canceled.
++const noAnswer = (_url: string, options: RequestInit) => untilAborted(options.signal!)
++
++const working = { API: 'Working', Database: 'Working' }
++const databaseNotAvailable = { API: 'Working', Database: 'Not available' }
++const unreachable = { API: "Can't be reached", Database: 'Unknown' }
++
++const fetchMock = vi.fn()
++let page: VueWrapper
++
++beforeEach(() => {
++  vi.useFakeTimers()
++  fetchMock.mockReset()
++  vi.stubGlobal('fetch', fetchMock)
++})
++
++afterEach(() => {
++  page.unmount()
++  vi.useRealTimers()
++  vi.unstubAllGlobals()
++})
++
++test('says that it is checking until the first answer', async () => {
++  fetchMock.mockImplementation(noAnswer)
++  await open()
++  expect(shown()).toEqual({ API: 'Checking…', Database: 'Checking…' })
++})
++
++test.each([
++  ['the API says it is ready', ready, working],
++  ['the API says the database is down', databaseDown, databaseNotAvailable],
++  ['there is no connection', noConnection, unreachable],
++  ['the web server reports an error', () => htmlResponse(502), unreachable],
++  ['the web server answers 503 itself', () => jsonResponse(503, { error: 'busy' }), unreachable],
++  ['another page answers', () => htmlResponse(200), unreachable],
++  ['the content is unexpected', () => jsonResponse(200, { status: 'unavailable' }), unreachable],
++  ['the content is empty', () => jsonResponse(200, null), unreachable],
++])('when %s', async (_name, answer, expected) => {
++  fetchMock.mockImplementation(answer)
++  await open()
++  expect(shown()).toEqual(expected)
++})
++
++describe('when there is no answer', () => {
++  test('cancels the request after 3 seconds', async () => {
++    fetchMock.mockImplementation(noAnswer)
++    await open()
++
++    await vi.advanceTimersByTimeAsync(3 * second - 1)
++    expect(requestSignal(0).aborted).toBe(false)
++    await vi.advanceTimersByTimeAsync(1)
++    expect(requestSignal(0).aborted).toBe(true)
++    expect(shown()).toEqual(unreachable)
++  })
++
++  test('also cancels when the answer starts but never ends', async () => {
++    fetchMock.mockImplementation((_url: string, options: RequestInit) =>
++      Promise.resolve({ status: 200, json: () => untilAborted(options.signal!) }),
++    )
++    await open()
++    await vi.advanceTimersByTimeAsync(3 * second)
++    expect(shown()).toEqual(unreachable)
++  })
++})
++
++// The worst moment for a change is right after a check began or ended, and open() stops exactly there.
++test.each([
++  ['the database goes down', ready, databaseDown, databaseNotAvailable],
++  ['the database comes back', databaseDown, ready, working],
++  ['the API stops answering', ready, noAnswer, unreachable],
++  ['the API answers again', noAnswer, ready, working],
++])('shows within 10 seconds that %s', async (_name, before, after, expected) => {
++  fetchMock.mockImplementation(before)
++  await open()
++  expect(shown()).not.toEqual(expected)
++
++  fetchMock.mockImplementation(after)
++  await vi.advanceTimersByTimeAsync(10 * second)
++  expect(shown()).toEqual(expected)
++})
++
++test('never runs two checks at the same time', async () => {
++  let running = 0
++  let mostAtOnce = 0
++  fetchMock.mockImplementation(async (url: string, options: RequestInit) => {
++    mostAtOnce = Math.max(mostAtOnce, ++running)
++    try {
++      return await noAnswer(url, options)
++    } finally {
++      running--
++    }
++  })
++  await open()
++  await vi.advanceTimersByTimeAsync(60 * second)
++  expect(fetchMock.mock.calls.length).toBeGreaterThan(5)
++  expect(mostAtOnce).toBe(1)
++})
++
++describe('when removed from the page', () => {
++  test('cancels the running check', async () => {
++    fetchMock.mockImplementation(noAnswer)
++    await open()
++    expect(requestSignal(0).aborted).toBe(false)
++
++    page.unmount()
++    expect(requestSignal(0).aborted).toBe(true)
++    await expectNothingMoreHappens()
++  })
++
++  test('drops the next check', async () => {
++    fetchMock.mockImplementation(ready)
++    await open()
++
++    page.unmount()
++    await expectNothingMoreHappens()
++  })
++
++  async function expectNothingMoreHappens() {
++    await vi.advanceTimersByTimeAsync(0)
++    expect(vi.getTimerCount()).toBe(0)
++    await vi.advanceTimersByTimeAsync(60 * second)
++    expect(fetchMock).toHaveBeenCalledTimes(1)
++  }
++})
++
++async function open() {
++  page = mount(SystemStatus)
++  await vi.advanceTimersByTimeAsync(0) // lets the first answer arrive
++}
++
++/** What the page shows, such as { API: 'Working', Database: 'Working' }. */
++function shown() {
++  const names = page.findAll('dt').map((name) => name.text())
++  const values = page.findAll('dd').map((value) => value.text())
++  return Object.fromEntries(names.map((name, i) => [name, values[i]]))
++}
++
++function requestSignal(call: number): AbortSignal {
++  return fetchMock.mock.calls[call]![1].signal
++}
++
++function untilAborted(signal: AbortSignal) {
++  return new Promise<never>((_resolve, reject) => {
++    signal.addEventListener('abort', () => reject(signal.reason))
++  })
++}
++
++function jsonResponse(status: number, body: unknown) {
++  return Promise.resolve(new Response(JSON.stringify(body), { status }))
++}
++
++function htmlResponse(status: number) {
++  return Promise.resolve(new Response('<html></html>', { status }))
++}
+diff --git a/frontend/src/status/SystemStatus.vue b/frontend/src/status/SystemStatus.vue
+new file mode 100644
+index 0000000..be50746
+--- /dev/null
++++ b/frontend/src/status/SystemStatus.vue
+@@ -0,0 +1,42 @@
++<script setup lang="ts">
++import { computed } from 'vue'
++import StatusItem, { type Tone } from '../components/StatusItem.vue'
++import { useReadiness } from './useReadiness'
++
++type Item = { text: string; tone: Tone }
++
++const checking: Item = { text: 'Checking…', tone: 'neutral' }
++const working: Item = { text: 'Working', tone: 'good' }
++
++const views: Record<ReturnType<typeof useReadiness>['value'], { api: Item; database: Item }> = {
++  checking: { api: checking, database: checking },
++  ready: { api: working, database: working },
++  'database-down': { api: working, database: { text: 'Not available', tone: 'bad' } },
++  unreachable: {
++    api: { text: "Can't be reached", tone: 'bad' },
++    // Only the API can tell how the database is doing.
++    database: { text: 'Unknown', tone: 'neutral' },
++  },
++}
++
++const readiness = useReadiness()
++const view = computed(() => views[readiness.value])
++</script>
++
++<template>
++  <section aria-labelledby="system-status">
++    <h2 id="system-status">System status</h2>
++    <dl class="status-list" aria-live="polite">
++      <StatusItem label="API" v-bind="view.api" />
++      <StatusItem label="Database" v-bind="view.database" />
++    </dl>
++  </section>
++</template>
++
++<style scoped>
++.status-list {
++  display: grid;
++  gap: 0.5rem;
++  margin: 0;
++}
++</style>
+diff --git a/frontend/src/status/checkReadiness.ts b/frontend/src/status/checkReadiness.ts
+new file mode 100644
+index 0000000..6952592
+--- /dev/null
++++ b/frontend/src/status/checkReadiness.ts
+@@ -0,0 +1,18 @@
++export type Readiness = 'ready' | 'database-down' | 'unreachable'
++
++/**
++ * Asks the API whether it can use the database. It never fails: every problem on the way to the API
++ * counts as "unreachable", and so does canceling through the signal.
++ */
++export async function checkReadiness(signal: AbortSignal): Promise<Readiness> {
++  try {
++    const response = await fetch('/readyz', { signal, cache: 'no-store' })
++    // The status code alone isn't enough, because a web server in front of the API uses the same ones.
++    const body = await response.json()
++    if (response.status === 200 && body?.status === 'ok') return 'ready'
++    if (response.status === 503 && body?.status === 'unavailable') return 'database-down'
++  } catch {
++    // No connection, canceled, or not JSON.
++  }
++  return 'unreachable'
++}
+diff --git a/frontend/src/status/useReadiness.ts b/frontend/src/status/useReadiness.ts
+new file mode 100644
+index 0000000..eeb93a8
+--- /dev/null
++++ b/frontend/src/status/useReadiness.ts
+@@ -0,0 +1,35 @@
++import { onMounted, onUnmounted, readonly, ref } from 'vue'
++import { checkReadiness, type Readiness } from './checkReadiness'
++
++// Together they must stay below 10 seconds, the longest a change may take to show.
++const checkTimeout = 3_000
++const pauseBetweenChecks = 5_000
++
++/** Checks the API again and again for as long as the component is on the page. */
++export function useReadiness() {
++  const readiness = ref<Readiness | 'checking'>('checking')
++  let request: AbortController | undefined
++  let timer: ReturnType<typeof setTimeout> | undefined
++  let stopped = false
++
++  async function check() {
++    const controller = new AbortController()
++    request = controller
++    timer = setTimeout(() => controller.abort(), checkTimeout)
++    const result = await checkReadiness(controller.signal)
++    clearTimeout(timer)
++    if (stopped) return
++
++    readiness.value = result
++    timer = setTimeout(check, pauseBetweenChecks)
++  }
++
++  onMounted(check)
++  onUnmounted(() => {
++    stopped = true
++    clearTimeout(timer)
++    request?.abort()
++  })
++
++  return readonly(readiness)
++}
+diff --git a/frontend/src/style.css b/frontend/src/style.css
+new file mode 100644
+index 0000000..3d24a07
+--- /dev/null
++++ b/frontend/src/style.css
+@@ -0,0 +1,30 @@
++:root {
++  --text: #1c1e21;
++  --border: #d5d9de;
++  --good: #1a7f37;
++  --bad: #c0262d;
++  --neutral: #5c6570;
++
++  color: var(--text);
++  background: #ffffff;
++  font-family: system-ui, sans-serif;
++  line-height: 1.5;
++}
++
++body {
++  margin: 0;
++}
++
++main {
++  max-width: 32rem;
++  margin: 0 auto;
++  padding: 2rem 1rem;
++}
++
++h1 {
++  font-size: 1.5rem;
++}
++
++h2 {
++  font-size: 1.125rem;
++}
+diff --git a/frontend/tsconfig.json b/frontend/tsconfig.json
+new file mode 100644
+index 0000000..48ef396
+--- /dev/null
++++ b/frontend/tsconfig.json
+@@ -0,0 +1,15 @@
++{
++  "compilerOptions": {
++    "target": "ES2022",
++    "module": "ESNext",
++    "moduleResolution": "bundler",
++    "lib": ["ES2023", "DOM", "DOM.Iterable"],
++    "types": ["vite/client"],
++    "strict": true,
++    "noUnusedLocals": true,
++    "noUnusedParameters": true,
++    "noEmit": true,
++    "skipLibCheck": true
++  },
++  "include": ["src", "vite.config.ts"]
++}
+diff --git a/frontend/vite.config.ts b/frontend/vite.config.ts
+new file mode 100644
+index 0000000..0741fe8
+--- /dev/null
++++ b/frontend/vite.config.ts
+@@ -0,0 +1,13 @@
++import vue from '@vitejs/plugin-vue'
++import { defineConfig } from 'vitest/config'
++
++export default defineConfig({
++  plugins: [vue()],
++  server: {
++    port: 3000,
++    strictPort: true,
++    // The browser only talks to the page's own address, so the API needs no CORS rules.
++    proxy: { '/readyz': 'http://127.0.0.1:8080' },
++  },
++  test: { environment: 'jsdom' },
++})
+diff --git a/scripts/test_export_sessions.py b/scripts/test_export_sessions.py
+new file mode 100644
+index 0000000..54dde7e
+--- /dev/null
++++ b/scripts/test_export_sessions.py
+@@ -0,0 +1,164 @@
++"""Tests for export_sessions.py.
++
++Each test runs the real script as a separate process, with a temporary home folder and made-up
++transcripts, so it never reads real ones.
++"""
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++
++SCRIPT = Path(__file__).with_name("export_sessions.py")
++
++USERNAME = "adal"
++PUBLIC_NAME = "adal-dev"  # Contains the username, but is public on GitHub.
++EMAIL = "ada@private.test"
++ACCOUNT = "11111111-aaaa-4bbb-8ccc-222222222222"
++ORGANIZATION = "33333333-dddd-4eee-8fff-444444444444"
++ACCOUNT_HASH = "5f" * 32
++# Built from parts so that secret scanners don't mistake it for a real key.
++API_KEY = "sk-ant-" + "madeup-" * 6
++
++
++class ExportSessionsTest(unittest.TestCase):
++    def setUp(self):
++        temp = tempfile.TemporaryDirectory()
++        self.addCleanup(temp.cleanup)
++        root = Path(temp.name).resolve()
++
++        self.home = root / "home" / USERNAME
++        self.home.mkdir(parents=True)
++        (self.home / ".gitconfig").write_text(
++            f"[user]\n\tname = {PUBLIC_NAME}\n\temail = {EMAIL}\n"
++        )
++
++        self.project = root / "project"
++        (self.project / "scripts").mkdir(parents=True)
++        shutil.copy(SCRIPT, self.project / "scripts")
++
++        folder = re.sub(r"[^A-Za-z0-9]", "-", str(self.project))
++        self.source = self.home / ".claude" / "projects" / folder
++
++    def export(self, files, **env):
++        """Write the transcripts, run the script and return the finished process."""
++        for name, content in files.items():
++            path = self.source / name
++            path.parent.mkdir(parents=True, exist_ok=True)
++            path.write_bytes(content.encode("utf-8"))
++        return subprocess.run(
++            [sys.executable, str(self.project / "scripts" / SCRIPT.name)],
++            env={"HOME": str(self.home), "PATH": os.environ["PATH"], **env},
++            capture_output=True,
++            text=True,
++        )
++
++    def export_ok(self, content, **env):
++        """Export one transcript that should succeed, and return the result."""
++        result = self.export({"s1.jsonl": content}, **env)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        return self.exported("s1.jsonl")
++
++    def exported(self, name):
++        return (self.project / "ai-sessions" / name).read_bytes().decode("utf-8")
++
++    def test_replaces_email_from_git_settings(self):
++        self.assertEqual(
++            self.export_ok(f'{{"text":"write to {EMAIL} today"}}\n'),
++            '{"text":"write to [REDACTED_EMAIL] today"}\n',
++        )
++
++    def test_replaces_email_known_only_from_transcript(self):
++        self.assertEqual(
++            self.export_ok(
++                '{"text":"The user\'s email address is other@private.test. Use it."}\n'
++                '{"text":"sent to other@private.test"}\n'
++            ),
++            '{"text":"The user\'s email address is [REDACTED_EMAIL]. Use it."}\n'
++            '{"text":"sent to [REDACTED_EMAIL]"}\n',
++        )
++
++    def test_replaces_username_but_keeps_public_name(self):
++        self.assertEqual(
++            self.export_ok(f'{{"cwd":"/Users/{USERNAME}/code","author":"{PUBLIC_NAME}"}}\n'),
++            f'{{"cwd":"/Users/[REDACTED_USER]/code","author":"{PUBLIC_NAME}"}}\n',
++        )
++
++    def test_replaces_account_ids_everywhere(self):
++        self.assertEqual(
++            self.export_ok(
++                f'{{"text":"folder {ORGANIZATION}_{ACCOUNT}, hash {ACCOUNT_HASH}"}}\n'
++                f'{{"accountUuid":"{ACCOUNT}","organizationUuid":"{ORGANIZATION}"}}\n'
++                f'{{"account":"{ACCOUNT_HASH}"}}\n'
++            ),
++            '{"text":"folder [REDACTED_ACCOUNT_ID]_[REDACTED_ACCOUNT_ID],'
++            ' hash [REDACTED_ACCOUNT_ID]"}\n'
++            '{"accountUuid":"[REDACTED_ACCOUNT_ID]","organizationUuid":"[REDACTED_ACCOUNT_ID]"}\n'
++            '{"account":"[REDACTED_ACCOUNT_ID]"}\n',
++        )
++
++    def test_replaces_api_key_by_pattern(self):
++        self.assertEqual(
++            self.export_ok(f'{{"text":"key={API_KEY} end"}}\n'),
++            '{"text":"key=[REDACTED_API_KEY] end"}\n',
++        )
++
++    def test_replaces_api_key_from_environment(self):
++        self.assertEqual(
++            self.export_ok('{"text":"key=unusual-format end"}\n', ANTHROPIC_API_KEY="unusual-format"),
++            '{"text":"key=[REDACTED_API_KEY] end"}\n',
++        )
++
++    def test_changes_nothing_else(self):
++        # The same text, once with personal data and once with placeholders.
++        template = (
++            '{"text":"first\\n%(email)s\\t%(user)s","n":1.50,"big":1e21}\n'
++            '{ "spacing" : "kept",  "turkish":"şğıİ öçü", "escaped":"\\u015f\\/" }\n'
++            '{"separator":"a\u2028b\u2029c","emoji":"🎉","sha":"%(hash)s"}\n'
++            '{"last":"line without a line break"}'
++        )
++        public_hash = "ab" * 20
++        original = template % {"email": EMAIL, "user": USERNAME, "hash": public_hash}
++        expected = template % {
++            "email": "[REDACTED_EMAIL]",
++            "user": "[REDACTED_USER]",
++            "hash": public_hash,
++        }
++        self.assertEqual(self.export_ok(original), expected)
++
++    def test_exports_subagents_and_tool_results_but_not_memory(self):
++        result = self.export(
++            {
++                "s1.jsonl": '{"main":1}\n',
++                "s1/subagents/agent-a.jsonl": f'{{"text":"{EMAIL}"}}\n',
++                "s1/tool-results/out.txt": f"not JSON, {API_KEY}\n",
++                "memory/notes.md": "private\n",
++            }
++        )
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.exported("s1.jsonl"), '{"main":1}\n')
++        self.assertEqual(
++            self.exported("s1/subagents/agent-a.jsonl"), '{"text":"[REDACTED_EMAIL]"}\n'
++        )
++        self.assertEqual(
++            self.exported("s1/tool-results/out.txt"), "not JSON, [REDACTED_API_KEY]\n"
++        )
++        self.assertFalse((self.project / "ai-sessions" / "memory").exists())
++
++    def test_damaged_transcript_stops_the_export(self):
++        result = self.export({"s1.jsonl": '{"ok":1}\n{"cut off\n'})
++        self.assertNotEqual(result.returncode, 0)
++        self.assertIn("s1.jsonl:2:", result.stderr)
++        self.assertFalse((self.project / "ai-sessions" / "s1.jsonl").exists())
++
++    def test_no_transcripts_is_an_error(self):
++        result = self.export({})
++        self.assertNotEqual(result.returncode, 0)
++        self.assertIn("no transcripts found", result.stderr)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/scripts/test_settings.py b/scripts/test_settings.py
+new file mode 100644
+index 0000000..0c50690
+--- /dev/null
++++ b/scripts/test_settings.py
+@@ -0,0 +1,29 @@
++"""Checks that .env.example lists exactly the settings that compose.yaml reads, with their defaults."""
++
++import pathlib
++import re
++import unittest
++
++PROJECT = pathlib.Path("/project")
++
++
++def compose_settings():
++    """Finds ${NAME:-default}. Without a default, the value is None."""
++    text = (PROJECT / "compose.yaml").read_text()
++    return {m[1]: m[2] for m in re.finditer(r"\$\{?(\w+)(?::-([^}]*)\})?", text)}
++
++
++def example_settings():
++    lines = (PROJECT / ".env.example").read_text().splitlines()
++    return dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
++
++
++class SettingsTest(unittest.TestCase):
++    def test_example_matches_compose(self):
++        settings = compose_settings()
++        self.assertTrue(settings, "found no settings in compose.yaml")
++        self.assertEqual(example_settings(), settings)
++
++
++if __name__ == "__main__":
++    unittest.main()

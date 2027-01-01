@@ -1,0 +1,900 @@
+<script setup lang="ts">
+import { computed, ref, useTemplateRef, watch } from 'vue'
+import CampaignDrafts from '../drafts/CampaignDrafts.vue'
+import AudienceResult from './AudienceResult.vue'
+import exampleBriefs from './exampleBriefs.json'
+import { useAudience } from './useAudience'
+import { useModel } from './useModel'
+// The API checks this too.
+const maxCharacters = 2000
+const brief = ref('')
+const { model, refresh } = useModel()
+const { result, waiting, send } = useAudience(brief)
+// Counts "🙂" as one character, like the API. brief.length would say two.
+const characters = computed(() => [...brief.value].length)
+const tooLong = computed(() => characters.value > maxCharacters)
+const canSend = computed(() => model.value && !waiting.value && !tooLong.value && brief.value.trim() !== '')
+/** What the messages are written for, if the audience has someone who can be reached. */
+const selection = computed(() => {
+  const found = result.value
+  return found && 'audience' in found && found.audience.reachable > 0 ? found.selection : undefined
+})
+const whyNoDrafts = computed(() =>
+  result.value && 'audience' in result.value ? 'nobody can be reached' : 'there is no audience',
+)
+const drafts = useTemplateRef('drafts')
+// A new audience also gets new messages.
+function submit() {
+  if (canSend.value && model.value && (drafts.value?.mayReplace() ?? true)) send(model.value)
+}
+watch(result, (latest) => {
+  if (latest && 'error' in latest && latest.error === 'model_changed') refresh()
+})
+</script>
+<template>
+  <section aria-labelledby="audience">
+    <h2 id="audience">Find an audience</h2>
+    <p class="model-note">
+      <template v-if="!model">Checking which model will read your brief…</template>
+      <template v-else-if="model.provider === 'mock'">
+        A mock model reads the brief, not the real Claude. It understands only simple wording, and names the words it
+        can't use.
+      </template>
+      <template v-else>
+        Claude ({{ model.model }}) reads the brief, so it is sent to Anthropic. Don't write personal data about your
+        customers in it.
+      </template>
+    </p>
+    <form @submit.prevent="submit">
+      <label for="brief">Describe your campaign and who should get it</label>
+      <textarea
+        id="brief"
+        v-model="brief"
+        rows="5"
+        aria-describedby="brief-length"
+        :placeholder="exampleBriefs.placeholder"
+      ></textarea>
+      <div class="actions">
+        <span id="brief-length" :class="{ bad: tooLong }">
+          {{ characters.toLocaleString('en-US') }} / {{ maxCharacters.toLocaleString('en-US') }} characters
+        </span>
+        <button type="submit" :disabled="!canSend">Find audience</button>
+      </div>
+    </form>
+    <div aria-live="polite">
+      <p v-if="waiting">Finding the audience…</p>
+      <template v-else-if="result">
+        <AudienceResult :result="result" />
+        <p v-if="!selection">No messages are written, because {{ whyNoDrafts }}.</p>
+      </template>
+    </div>
+    <!-- It disappears with the audience, and stops its request then. -->
+    <CampaignDrafts
+      v-if="selection"
+      ref="drafts"
+      :brief="brief"
+      :selection="selection"
+      :model="model"
+      @model-changed="refresh"
+    />
+  </section>
+</template>
+<style scoped>
+.model-note {
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--neutral);
+  color: var(--neutral);
+}
+form {
+  display: grid;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+label {
+  font-weight: 600;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  color: var(--neutral);
+}
+.bad {
+  color: var(--bad);
+  font-weight: 600;
+}
+</style>
+<script setup lang="ts">
+import type { Answer, Failure } from './askAudience'
+import exampleBriefs from './exampleBriefs.json'
+defineProps<{ result: Answer | Failure }>()
+const problems: Record<Failure['error'], { title: string; advice: string }> = {
+  model_failed: { title: "The model didn't answer.", advice: 'Your brief is still here. Try again in a moment.' },
+  invalid_answer: {
+    title: 'The model gave no usable answer.',
+    advice: 'Try again, or say in simpler words who should get the message.',
+  },
+  model_changed: {
+    title: 'The model has changed since you opened this page.',
+    advice: 'Your brief has not been read yet. See above who reads it now, then send it again.',
+  },
+  brief_refused: { title: 'The model refused to answer this brief.', advice: 'Reword it and try again.' },
+  database_unavailable: {
+    title: "The customer data isn't available right now.",
+    advice: 'Your brief is still here. Try again in a moment.',
+  },
+  brief_too_long: { title: 'The brief is too long.', advice: 'Shorten it to 2,000 characters.' },
+  brief_empty: { title: 'The brief is empty.', advice: 'Write who should get the message.' },
+  invalid_request: { title: "The application couldn't read the request.", advice: 'Reload the page and try again.' },
+  unreachable: {
+    title: "The application can't be reached.",
+    advice: 'Your brief is still here. Check the system status below. Try again once the API is working.',
+  },
+}
+const format = (count: number) => count.toLocaleString('en-US')
+const cityList = new Intl.ListFormat('en-US')
+function notUsed(cities: string[]) {
+  return cities.length === 1
+    ? `${cities[0]} is in your brief, but wasn't used to choose people.`
+    : `${cityList.format(cities)} are in your brief, but weren't used to choose people.`
+}
+</script>
+<template>
+  <div class="result">
+    <template v-if="'error' in result">
+      <h3 class="bad">{{ problems[result.error].title }}</h3>
+      <p>{{ problems[result.error].advice }}</p>
+    </template>
+    <template v-else-if="result.answer === 'unsupported'">
+      <h3>No audience, because this can't be used to choose people:</h3>
+      <ul class="parts">
+        <li v-for="(part, i) in result.parts" :key="i">{{ part }}</li>
+      </ul>
+      <p>Remove or reword it. You can choose people by:</p>
+      <ul>
+        <li>the city they live in: {{ result.cities.join(', ') }}</li>
+        <li>when they signed up</li>
+        <li>when they last added something to their cart</li>
+        <li>when they last bought something, or that they never have, or not since filling their cart</li>
+        <li>how much they spent</li>
+      </ul>
+      <p>Periods can be up to 365 days long.</p>
+    </template>
+    <template v-else-if="result.answer === 'no_audience'">
+      <h3>The brief doesn't say who should get the message.</h3>
+      <p>Add that, or write "all customers" if you mean everyone. For example:</p>
+      <ul class="examples">
+        <li v-for="example in exampleBriefs.examples" :key="example">{{ example }}</li>
+      </ul>
+    </template>
+    <template v-else>
+      <h3 v-if="result.answer === 'everyone'">Everyone: all customers</h3>
+      <template v-else>
+        <h3>People who meet all of these:</h3>
+        <ul class="conditions">
+          <li v-for="condition in result.conditions" :key="condition">{{ condition }}</li>
+        </ul>
+      </template>
+      <p v-if="result.otherCities" class="other-cities">{{ notUsed(result.otherCities) }}</p>
+      <dl>
+        <div class="main">
+          <dt>People who match</dt>
+          <dd>{{ format(result.audience.matching) }}</dd>
+        </div>
+        <div class="main">
+          <dt>Can be reached</dt>
+          <dd>{{ format(result.audience.reachable) }}</dd>
+        </div>
+        <div>
+          <dt>By SMS</dt>
+          <dd>{{ format(result.audience.bySms) }}</dd>
+        </div>
+        <div>
+          <dt>By email</dt>
+          <dd>{{ format(result.audience.byEmail) }}</dd>
+        </div>
+      </dl>
+      <p v-if="result.audience.matching === 0">Nobody matches. Try a longer period or fewer conditions.</p>
+      <p v-else-if="result.audience.reachable === 0">
+        People match, but none of them can be reached. They haven't agreed to SMS or email, or the phone number or email
+        address is missing.
+      </p>
+      <p v-else class="hint">Someone who can be reached both ways counts once under "Can be reached".</p>
+    </template>
+  </div>
+</template>
+<style scoped>
+.result {
+  padding: 0.25rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+h3 {
+  font-size: 1rem;
+}
+.bad {
+  color: var(--bad);
+}
+dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+dt,
+.hint {
+  color: var(--neutral);
+}
+dd {
+  margin: 0;
+  font-weight: 600;
+}
+.other-cities {
+  font-weight: 600;
+}
+.main dd {
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+</style>
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import AudienceFinder from './AudienceFinder.vue'
+import exampleBriefs from './exampleBriefs.json'
+const numbers = { matching: 1496, reachable: 416, bySms: 279, byEmail: 320 }
+const rule = {
+  answer: 'rule',
+  conditions: ['live in Istanbul', "haven't bought anything since they last added something to their cart"],
+  audience: numbers,
+  selection: { answer: 'rule', rule: 'whatever the API sent' },
+}
+const noNumbers = { matching: 0, reachable: 0, bySms: 0, byEmail: 0 }
+// Answers every request except those for the model and the drafts, which the page sends by itself.
+const fetchMock = vi.fn()
+const modelMock = vi.fn()
+const draftsMock = vi.fn()
+let page: VueWrapper
+beforeEach(async () => {
+  fetchMock.mockReset()
+  modelMock.mockReset().mockImplementation(() => answer(200, { provider: 'mock' }))
+  draftsMock.mockReset().mockImplementation(noAnswer)
+  const mocks: Record<string, typeof fetchMock> = { '/api/model': modelMock, '/api/drafts': draftsMock }
+  vi.stubGlobal('fetch', (url: string, options: RequestInit) => (mocks[url] ?? fetchMock)(url, options))
+  await open()
+})
+afterEach(() => {
+  page.unmount()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+test('sends the brief to the API', async () => {
+  fetchMock.mockImplementation(() => answer(200, rule))
+  await send('Remind "everyone"')
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  const [url, options] = fetchMock.mock.calls[0]!
+  expect(url).toBe('/api/audience')
+  expect(options.method).toBe('POST')
+  expect(JSON.parse(options.body)).toEqual({ brief: 'Remind "everyone"', reader: { provider: 'mock' } })
+})
+describe('shows the audience', () => {
+  test('with all conditions and four separate numbers', async () => {
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await send()
+    expect(page.findAll('.conditions li').map((line) => line.text())).toEqual(rule.conditions)
+    expect(shownNumbers()).toEqual({ 'People who match': '1,496', 'Can be reached': '416', 'By SMS': '279', 'By email': '320' })
+    expect(result()).not.toMatch(/nobody|everyone/i)
+  })
+  test('and says clearly when it is everyone', async () => {
+    fetchMock.mockImplementation(() => answer(200, { answer: 'everyone', audience: numbers }))
+    await send()
+    expect(result()).toContain('Everyone: all customers')
+    expect(shownNumbers()['People who match']).toBe('1,496')
+  })
+  test.each([
+    [['Istanbul'], "Istanbul is in your brief, but wasn't used to choose people."],
+    [['Ankara', 'Izmir'], "Ankara and Izmir are in your brief, but weren't used to choose people."],
+  ])('and names cities that were not used: %s', async (otherCities, expected) => {
+    for (const found of [rule, { answer: 'everyone', audience: numbers }]) {
+      fetchMock.mockImplementation(() => answer(200, { ...found, otherCities }))
+      await send()
+      expect(result()).toContain(expected)
+    }
+  })
+  test('without a note when every city was used', async () => {
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await send()
+    expect(result()).not.toContain('in your brief')
+  })
+  test('with a note when nobody matches', async () => {
+    fetchMock.mockImplementation(() => answer(200, { ...rule, audience: noNumbers }))
+    await send()
+    expect(shownNumbers()['People who match']).toBe('0')
+    expect(result()).toContain('Nobody matches')
+    expect(result()).not.toContain('none of them can be reached')
+  })
+  test('with a note when nobody can be reached', async () => {
+    fetchMock.mockImplementation(() => answer(200, { ...rule, audience: { ...noNumbers, matching: 12 } }))
+    await send()
+    expect(shownNumbers()['People who match']).toBe('12')
+    expect(result()).toContain('none of them can be reached')
+    expect(result()).not.toContain('Nobody matches')
+  })
+})
+describe('without an audience, shows no numbers and helps', () => {
+  test('when we cannot filter by a part', async () => {
+    fetchMock.mockImplementation(() =>
+      answer(200, { answer: 'unsupported', parts: ['women', '<b>over 40</b>'], cities: ['Ankara', 'Istanbul'] }),
+    )
+    await send()
+    expect(page.findAll('.parts li').map((part) => part.text())).toEqual(['women', '<b>over 40</b>'])
+    expect(page.find('.parts b').exists()).toBe(false)
+    for (const possible of ['Ankara, Istanbul', 'signed up', 'cart', 'bought', 'spent', '365 days']) {
+      expect(result()).toContain(possible)
+    }
+    expectNoNumbers()
+  })
+  test('when the brief names no audience', async () => {
+    fetchMock.mockImplementation(() => answer(200, { answer: 'no_audience' }))
+    await send()
+    expect(result()).toContain("doesn't say who should get the message")
+    expect(page.findAll('.examples li').length).toBeGreaterThanOrEqual(2)
+    expectNoNumbers()
+  })
+  test.each([
+    ['the model fails', () => answer(502, { error: 'model_failed' }), "The model didn't answer", 'Try again'],
+    ['the model answers nonsense', () => answer(502, { error: 'invalid_answer' }), 'no usable answer', 'simpler words'],
+    ['the model refuses', () => answer(422, { error: 'brief_refused' }), 'refused', 'Reword'],
+    ['the database is down', () => answer(503, { error: 'database_unavailable' }), 'customer data', 'Try again'],
+    ['the brief is too long', () => answer(400, { error: 'brief_too_long' }), 'too long', '2,000 characters'],
+    ['the brief is empty', () => answer(400, { error: 'brief_empty' }), 'empty', 'Write who'],
+    ['the API refuses the request', () => answer(400, { error: 'invalid_request' }), "couldn't read", 'Reload'],
+    ['there is no connection', () => Promise.reject(new TypeError('Failed to fetch')), "can't be reached", 'Try again'],
+    ['the web server reports an error', () => html(502), "can't be reached", 'Try again'],
+    ['another page answers', () => html(200), "can't be reached", 'Try again'],
+    ['the error is unknown', () => answer(500, { error: 'new_error' }), "can't be reached", 'Try again'],
+    ['the answer is unknown', () => answer(200, { answer: 'maybe' }), "can't be reached", 'Try again'],
+  ])('when %s', async (_name, reply, problem, advice) => {
+    fetchMock.mockImplementation(reply)
+    await send()
+    expect(result()).toContain(problem)
+    expect(result()).toContain(advice)
+    expectNoNumbers()
+  })
+  test('when there is no answer after 35 seconds', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockImplementation(noAnswer)
+    await send()
+    await vi.advanceTimersByTimeAsync(34_999)
+    expect(result()).toContain('Finding')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(result()).toContain("can't be reached")
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+describe('while waiting', () => {
+  test('shows that it is working and sends nothing twice', async () => {
+    fetchMock.mockImplementation(noAnswer)
+    await send()
+    expect(result()).toContain('Finding')
+    expect(button().disabled).toBe(true)
+    await page.find('form').trigger('submit')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+  test('cancels when the brief changes, and ignores a late answer', async () => {
+    let reply = (_response: Response) => {}
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (reply = resolve)))
+    await send('first')
+    await page.find('textarea').setValue('second')
+    expect(signal(0).aborted).toBe(true)
+    expect(result()).toBe('')
+    reply(await answer(200, rule))
+    await flushPromises()
+    expect(result()).toBe('')
+    expect(button().disabled).toBe(false)
+  })
+  test('keeps waiting for the second brief when the first answer is late', async () => {
+    const replies: ((response: Response) => void)[] = []
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => replies.push(resolve)))
+    await send('first')
+    await send('second')
+    replies[0]!(await answer(200, rule))
+    await flushPromises()
+    expect(result()).toContain('Finding')
+    replies[1]!(await answer(200, { answer: 'no_audience' }))
+    await flushPromises()
+    expect(result()).toContain("doesn't say who")
+  })
+  test('cancels when it is removed from the page', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockImplementation(noAnswer)
+    await send()
+    page.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(signal(0).aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+test('removes the old result when the brief changes, and can send again', async () => {
+  fetchMock.mockImplementation(() => answer(200, rule))
+  await send('first')
+  expect(result()).not.toBe('')
+  await page.find('textarea').setValue('second')
+  expect(result()).toBe('')
+  await send('second')
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(shownNumbers()['People who match']).toBe('1,496')
+})
+test.each([
+  ['nothing', '', true],
+  ['only spaces', ' \n ', true],
+  ['one character', 'a', false],
+  ['2,000 characters', 'ş'.repeat(2000), false],
+  ['2,000 emojis', '🙂'.repeat(2000), false],
+  ['2,001 characters', 'a'.repeat(2001), true],
+])('with %s, sending is impossible: %s', async (_name, brief, impossible) => {
+  await page.find('textarea').setValue(brief)
+  expect(button().disabled).toBe(impossible)
+  await page.find('form').trigger('submit')
+  expect(fetchMock).toHaveBeenCalledTimes(impossible ? 0 : 1)
+  expect(page.text()).toContain(`${[...brief].length.toLocaleString('en-US')} / 2,000`)
+})
+describe('before sending, says who will answer', () => {
+  const claude = () => answer(200, { provider: 'claude', model: 'claude-opus-5-6' })
+  test('the mock', () => {
+    expect(note()).toMatch(/mock model/i)
+    expect(note()).toMatch(/only simple wording/i)
+    expect(note()).not.toContain('Anthropic')
+  })
+  test('or Claude, which means that the brief is sent to Anthropic', async () => {
+    modelMock.mockImplementation(claude)
+    await reopen()
+    expect(note()).toContain('claude-opus-5-6')
+    expect(note()).toContain('sent to Anthropic')
+    expect(note()).not.toMatch(/mock/i)
+  })
+  // The API refuses a brief if it has another model than the page showed.
+  test('and says so when the model has changed since then', async () => {
+    fetchMock.mockImplementation(() => answer(409, { error: 'model_changed' }))
+    modelMock.mockImplementation(claude)
+    await send('Remind everyone.')
+    expect(note()).toContain('claude-opus-5-6')
+    expect(result()).toContain('changed')
+    expect(result()).toContain('has not been read')
+    expectNoNumbers()
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await page.find('form').trigger('submit')
+    await flushPromises()
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body).reader).toEqual({ provider: 'claude', model: 'claude-opus-5-6' })
+    expect(shownNumbers()['People who match']).toBe('1,496')
+  })
+  test.each([
+    ['there is no connection', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['the web server reports an error', () => html(502)],
+    ['another page answers', () => html(200)],
+    ['the provider is unknown', () => answer(200, { provider: 'other' })],
+    ['the model has no name', () => answer(200, { provider: 'claude' })],
+    ['there is no answer', noAnswer],
+  ])('and nothing can be sent while it is unknown, because %s', async (_name, reply) => {
+    vi.useFakeTimers()
+    modelMock.mockImplementation(reply)
+    await reopen()
+    await page.find('textarea').setValue('Remind everyone.')
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(note()).toMatch(/which model/i)
+    expect(button().disabled).toBe(true)
+    await page.find('form').trigger('submit')
+    expect(fetchMock).not.toHaveBeenCalled()
+    modelMock.mockImplementation(claude)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(note()).toContain('claude-opus-5-6')
+    expect(button().disabled).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+  test.each([
+    ['while it asks', noAnswer, 0],
+    ['before it asks again', () => html(502), 1_000],
+  ])('and stops asking when it is removed from the page %s', async (_name, reply, after) => {
+    vi.useFakeTimers()
+    modelMock.mockReset().mockImplementation(reply)
+    await reopen()
+    await vi.advanceTimersByTimeAsync(after)
+    page.unmount()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(modelMock).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+describe('the drafts', () => {
+  test('start by themselves when someone can be reached', async () => {
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await send('Remind everyone.')
+    expect(draftsMock).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(draftsMock.mock.calls[0]![1].body)).toEqual({
+      brief: 'Remind everyone.',
+      reader: { provider: 'mock' },
+      audience: rule.selection,
+    })
+    expect(page.find('.drafts').exists()).toBe(true)
+  })
+  test.each([
+    ['nobody matches', () => answer(200, { ...rule, audience: noNumbers }), 'nobody can be reached'],
+    ['nobody can be reached', () => answer(200, { ...rule, audience: { ...noNumbers, matching: 12 } }), 'nobody can be reached'],
+    ['the brief names no audience', () => answer(200, { answer: 'no_audience' }), 'there is no audience'],
+    ['a part is unsupported', () => answer(200, { answer: 'unsupported', parts: ['women'], cities: [] }), 'there is no audience'],
+    ['the model fails', () => answer(502, { error: 'model_failed' }), 'there is no audience'],
+  ])('are not requested when %s, and the page says why', async (_name, reply, why) => {
+    fetchMock.mockImplementation(reply)
+    await send()
+    expect(draftsMock).not.toHaveBeenCalled()
+    expect(page.find('.drafts').exists()).toBe(false)
+    expect(result()).toContain(`No messages are written, because ${why}`)
+  })
+  test('disappear and stop when the brief changes, and start again for the next one', async () => {
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await send('first')
+    await page.find('textarea').setValue('second')
+    expect(page.find('.drafts').exists()).toBe(false)
+    expect(draftsMock.mock.calls[0]![1].signal.aborted).toBe(true)
+    await send('second')
+    expect(draftsMock).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(draftsMock.mock.calls[1]![1].body).brief).toBe('second')
+  })
+  test.each([false, true])('are replaced after an edit only if the marketer agrees: %s', async (agrees) => {
+    const confirm = vi.fn(() => agrees)
+    vi.stubGlobal('confirm', confirm)
+    const draft = { sms: 'a', subject: 'b', body: 'c' }
+    const finished = JSON.stringify({ draft, check: { ready: true, problems: [], preview: draft } })
+    draftsMock.mockImplementation(() => Promise.resolve(new Response(`event: finished\ndata: ${finished}\n\n`)))
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await send()
+    await page.find('.drafts textarea').setValue('mine')
+    await send()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(agrees ? 2 : 1)
+    expect(page.find<HTMLTextAreaElement>('.drafts textarea').element.value).toBe(agrees ? 'a' : 'mine')
+  })
+  test('show the new model when it has changed, and keep the audience', async () => {
+    fetchMock.mockImplementation(() => answer(200, rule))
+    draftsMock.mockImplementation(() => answer(409, { error: 'model_changed' }))
+    modelMock.mockImplementation(() => answer(200, { provider: 'claude', model: 'claude-opus-5-6' }))
+    await send()
+    await flushPromises()
+    expect(note()).toContain('claude-opus-5-6')
+    expect(shownNumbers()['People who match']).toBe('1,496')
+    expect(draftsMock).toHaveBeenCalledTimes(1)
+  })
+})
+// A Go test sends these briefs to the mock.
+test('shows only example briefs from the shared file', async () => {
+  expect(page.find('textarea').attributes('placeholder')).toBe(exampleBriefs.placeholder)
+  fetchMock.mockImplementation(() => answer(200, { answer: 'no_audience' }))
+  await send()
+  expect(page.findAll('.examples li').map((example) => example.text())).toEqual(exampleBriefs.examples)
+})
+async function open() {
+  page = mount(AudienceFinder)
+  await flushPromises()
+}
+async function reopen() {
+  page.unmount()
+  await open()
+}
+/** What is above the form. */
+function note() {
+  return page.find('.model-note').text()
+}
+async function send(brief = 'Remind customers in Istanbul.') {
+  await page.find('textarea').setValue(brief)
+  await page.find('form').trigger('submit')
+  await flushPromises()
+}
+/** Everything that appears after sending. */
+function result() {
+  return page.find('[aria-live]').text()
+}
+function shownNumbers() {
+  const names = page.findAll('dt').map((name) => name.text())
+  const values = page.findAll('dd').map((value) => value.text())
+  return Object.fromEntries(names.map((name, i) => [name, values[i]]))
+}
+function expectNoNumbers() {
+  expect(page.find('dl').exists()).toBe(false)
+}
+function button() {
+  return page.find('button').element
+}
+function signal(call: number): AbortSignal {
+  return fetchMock.mock.calls[call]![1].signal
+}
+// Like a real request that gets no answer, it ends only when it's canceled.
+function noAnswer(_url: string, options: RequestInit) {
+  return new Promise<never>((_resolve, reject) => {
+    options.signal!.addEventListener('abort', () => reject(options.signal!.reason))
+  })
+}
+function answer(status: number, body: unknown) {
+  return Promise.resolve(new Response(JSON.stringify(body), { status }))
+}
+function html(status: number) {
+  return Promise.resolve(new Response('<html></html>', { status }))
+}
+import type { Model } from './useModel'
+export interface Numbers {
+  matching: number
+  reachable: number
+  bySms: number
+  byEmail: number
+}
+/** The selection is the audience in the API's own words. The page sends it back to get the drafts. */
+export type Answer =
+  | { answer: 'rule'; conditions: string[]; otherCities?: string[]; audience: Numbers; selection: unknown }
+  | { answer: 'everyone'; otherCities?: string[]; audience: Numbers; selection: unknown }
+  | { answer: 'unsupported'; parts: string[]; cities: string[] }
+  | { answer: 'no_audience' }
+const answers = ['rule', 'everyone', 'unsupported', 'no_audience']
+const apiErrors = [
+  'model_changed',
+  'brief_refused',
+  'model_failed',
+  'invalid_answer',
+  'database_unavailable',
+  'brief_too_long',
+  'brief_empty',
+  'invalid_request',
+] as const
+export interface Failure {
+  error: (typeof apiErrors)[number] | 'unreachable'
+}
+/**
+ * Asks the API who a brief is for. The reader is the model that the marketer sees. If it isn't the right one
+ * anymore, the API refuses the brief. This function never fails: every problem on the way to the API counts as
+ * "unreachable", and so does canceling through the signal.
+ */
+export async function askAudience(brief: string, reader: Model, signal: AbortSignal): Promise<Answer | Failure> {
+  try {
+    const response = await fetch('/api/audience', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ brief, reader }),
+      signal,
+    })
+    // The status code alone isn't enough, because a web server in front of the API uses the same ones.
+    const body = await response.json()
+    if (response.ok && answers.includes(body?.answer)) return body
+    if (!response.ok && apiErrors.includes(body?.error)) return body
+  } catch {
+    // No connection, canceled, or not JSON.
+  }
+  return { error: 'unreachable' }
+}
+import { onUnmounted, readonly, ref, shallowReadonly, shallowRef, watch, type Ref } from 'vue'
+import { askAudience, type Answer, type Failure } from './askAudience'
+import type { Model } from './useModel'
+// Longer than the API takes at most, which is 30 seconds.
+const timeout = 35_000
+/** Asks for the audience of the brief. A result always belongs to the current brief, never to an older one. */
+export function useAudience(brief: Ref<string>) {
+  const result = shallowRef<Answer | Failure>()
+  const waiting = ref(false)
+  let request: AbortController | undefined
+  async function send(reader: Model) {
+    if (waiting.value) return
+    const controller = new AbortController()
+    request = controller
+    result.value = undefined
+    waiting.value = true
+    const timer = setTimeout(() => controller.abort(), timeout)
+    const answer = await askAudience(brief.value, reader, controller.signal)
+    clearTimeout(timer)
+    if (request !== controller) return // the brief has changed in the meantime
+    result.value = answer
+    waiting.value = false
+  }
+  function reset() {
+    request?.abort()
+    request = undefined
+    result.value = undefined
+    waiting.value = false
+  }
+  watch(brief, reset, { flush: 'sync' })
+  onUnmounted(reset)
+  return { result: shallowReadonly(result), waiting: readonly(waiting), send }
+}
+import { onMounted, onUnmounted, readonly, ref } from 'vue'
+export type Model = { provider: 'mock' } | { provider: 'claude'; model: string }
+const requestTimeout = 3_000
+const pauseBeforeNextTry = 5_000
+/**
+ * Asks the API who reads the briefs, until it knows. Until then, the model is undefined. Refresh it when the
+ * API says that the model has changed.
+ */
+export function useModel() {
+  const model = ref<Model>()
+  let request: AbortController | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let stopped = false
+  async function ask() {
+    const controller = new AbortController()
+    request = controller
+    timer = setTimeout(() => controller.abort(), requestTimeout)
+    const answer = await askModel(controller.signal)
+    clearTimeout(timer)
+    if (stopped) return
+    model.value = answer
+    if (!answer) timer = setTimeout(ask, pauseBeforeNextTry)
+  }
+  function refresh() {
+    clearTimeout(timer)
+    model.value = undefined
+    ask()
+  }
+  onMounted(ask)
+  onUnmounted(() => {
+    stopped = true
+    clearTimeout(timer)
+    request?.abort()
+  })
+  return { model: readonly(model), refresh }
+}
+async function askModel(signal: AbortSignal): Promise<Model | undefined> {
+  try {
+    const response = await fetch('/api/model', { signal, cache: 'no-store' })
+    const body = await response.json()
+    if (response.ok && (body?.provider === 'mock' || (body?.provider === 'claude' && body.model))) return body
+  } catch {
+    // No connection, canceled, or not JSON.
+  }
+}
+<script setup lang="ts">
+import { computed, onMounted, watch } from 'vue'
+import type { Model } from '../audience/useModel'
+import DraftText from './DraftText.vue'
+import type { DraftError, Part, Problem } from './streamDrafts'
+import { useDrafts } from './useDrafts'
+const props = defineProps<{ brief: string; selection: unknown; model: Model | undefined }>()
+const emit = defineEmits<{ modelChanged: [] }>()
+const { draft, state, check, error, edited, start, edit, checkAgain } = useDrafts()
+const parts: { part: Part; name: string; channel: string; limit?: number; rows: number }[] = [
+  { part: 'sms', name: 'SMS', channel: 'SMS', limit: 160, rows: 3 },
+  { part: 'subject', name: 'Email subject', channel: 'email', limit: 80, rows: 1 },
+  { part: 'body', name: 'Email body', channel: 'email', rows: 10 },
+]
+const names: Record<Part, string> = { sms: 'The SMS', subject: 'The email subject', body: 'The email body' }
+const errors: Record<DraftError, string> = {
+  model_failed: "The model didn't finish the messages. Try again in a moment.",
+  invalid_answer: 'The model gave no usable answer. Try again.',
+  model_changed: 'The model has changed, so it has not read your brief yet. See above who reads it now, then start again.',
+  brief_refused: 'The model refused to write for this brief. Reword the brief, or try again.',
+  nobody_reachable: 'Nobody in this audience can be reached anymore. Find the audience again.',
+  database_unavailable: "The customer data isn't available right now. Try again in a moment.",
+  brief_too_long: 'The brief is too long.',
+  draft_too_long: 'The texts are far too long. Shorten them.',
+  brief_empty: 'The brief is empty.',
+  invalid_request: "The application couldn't read the request. Reload the page and try again.",
+  disconnected: 'The connection to the application broke off. Check the system status below, then try again.',
+}
+// An older check says nothing about the texts as they are now.
+const ready = computed(() => state.value === 'checked' && check.value!.ready)
+const bad = computed(() => state.value === 'uncheckable' || state.value === 'failed' || (state.value === 'checked' && !ready.value))
+const started = computed(() => parts.some(({ part }) => draft.value[part] !== ''))
+const status = computed(() => {
+  switch (state.value) {
+    case 'writing':
+      return started.value
+        ? 'The model is still writing. These texts are not checked yet.'
+        : 'The model is working on the messages…'
+    case 'correcting':
+      return started.value
+        ? 'The model is writing the draft again. These texts are not checked yet.'
+        : 'The draft had a problem, so the model is correcting it…'
+    case 'checking':
+      return 'Checking your change…'
+    case 'checked':
+      return ready.value
+        ? 'Ready: the texts fit for every recipient. They are not approved, and nothing has been sent.'
+        : 'Not ready. Correct these problems first:'
+    case 'uncheckable':
+      return `This version couldn't be checked. ${errors[error.value!]}`
+    case 'failed':
+      return errors[error.value!]
+  }
+})
+const format = (count: number) => count.toLocaleString('en-US')
+const people = (count: number) => (count === 1 ? '1 person' : `${format(count)} people`)
+function describe(problem: Problem) {
+  const name = names[problem.part]
+  switch (problem.kind) {
+    case 'empty':
+      return `${name} is empty.`
+    case 'line_break':
+      return `${name} has a line break.`
+    case 'unknown_variable':
+      return `${name} contains "${problem.found}". Only {{first_name}} and {{city}} can be filled in, and braces can't be used for anything else.`
+    case 'too_long': {
+      const length = `${format(problem.longest!)} characters, and ${format(problem.limit!)} are allowed`
+      return problem.people
+        ? `${name} is too long for ${people(problem.people)}. With their data filled in, it has up to ${length}.`
+        : `${name} is too long. It has ${length}.`
+    }
+  }
+}
+function write() {
+  if (props.model) start({ brief: props.brief, reader: props.model, audience: props.selection })
+}
+/** Asks the marketer before edited texts are lost. Without edits, there is nothing to ask. */
+function mayReplace() {
+  return !edited.value || window.confirm('The model will write all three texts again, and your changes will be lost. Continue?')
+}
+function writeAgain() {
+  if (mayReplace()) write()
+}
+defineExpose({ mayReplace })
+onMounted(write)
+watch(error, (latest) => {
+  if (latest === 'model_changed') emit('modelChanged')
+})
+</script>
+<template>
+  <section class="drafts" aria-labelledby="drafts">
+    <h2 id="drafts">Messages</h2>
+    <p role="status" :class="{ bad, good: ready }">{{ status }}</p>
+    <!-- During a new check, the old result stays in gray. Otherwise the page would jump while typing. -->
+    <div :class="{ outdated: state !== 'checked' }">
+      <ul v-if="check && !check.ready" class="problems">
+        <li v-for="(problem, i) in check.problems" :key="i">{{ describe(problem) }}</li>
+      </ul>
+      <p v-if="check?.split" class="warning">
+        Phone networks will split this SMS for {{ people(check.split.people) }}, into up to {{ check.split.parts }} parts.
+        That can cost more. It happens with long texts, and with letters such as "ş" or emojis already after 70
+        characters.
+      </p>
+    </div>
+    <button v-if="state === 'uncheckable'" type="button" @click="checkAgain">Check again</button>
+    <button v-else-if="bad" type="button" :disabled="!model" @click="writeAgain">Write the messages again</button>
+    <div :class="{ 'outdated-previews': check && state !== 'checked' }">
+      <template v-for="{ part, ...details } in parts" :key="part">
+        <DraftText
+          v-if="check || draft[part] !== ''"
+          v-bind="details"
+          :text="draft[part]"
+          :checked="check !== undefined"
+          :preview="check?.preview[part]"
+          @edit="(text) => edit(part, text)"
+        />
+      </template>
+    </div>
+  </section>
+</template>
+<style scoped>
+.drafts {
+  margin-top: 1.5rem;
+}
+.good {
+  color: var(--good);
+}
+.bad {
+  color: var(--bad);
+}
+.warning {
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--neutral);
+}
+.outdated,
+.outdated-previews :deep(.preview) {
+  opacity: 0.5;
+}
+</style>
+<script setup lang="ts">
+import { computed, useId } from 'vue'
+const props = defineProps<{
+  name: string
+  text: string
+  /** Without a check, the text is still arriving and can't be edited. */
+  checked: boolean
+  /** As the recipient with the longest result gets it. */
+  preview?: string
+  /** Where the limit counts for each recipient. */
+  limit?: number
+  rows: number
+  channel: string

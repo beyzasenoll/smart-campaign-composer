@@ -1,0 +1,1554 @@
+milestone/04-review-fixes
+8ee2fff Add the README
+08b0ffb Merge milestone 04: approval and delivery
+ M .env.example
+ M CLAUDE.md
+ M DECISIONS.md
+ M README.md
+ M backend/cmd/api/main_test.go
+ M backend/cmd/mockprovider/main.go
+ M backend/cmd/mockprovider/main_test.go
+ M backend/cmd/setup/main_integration_test.go
+ M backend/cmd/worker/main_integration_test.go
+ M backend/internal/api/api_integration_test.go
+ M backend/internal/api/audience_integration_test.go
+ M backend/internal/api/campaigns.go
+ M backend/internal/api/campaigns_integration_test.go
+ M backend/internal/campaign/approval.go
+ M backend/internal/campaign/campaign.go
+ M backend/internal/delivery/queue.go
+ M backend/internal/delivery/rate_integration_test.go
+ M backend/internal/delivery/worker.go
+ M backend/internal/delivery/worker_integration_test.go
+ M backend/internal/provider/behavior.go
+ M backend/internal/provider/behavior_test.go
+ M backend/internal/provider/provider_integration_test.go
+ M backend/internal/testdb/proxy.go
+ M backend/internal/testdb/testdb.go
+ M compose.test.yaml
+ M compose.yaml
+ M docs/requirements.md
+ M docs/specs/04-approval-and-delivery.md
+ M frontend/nginx.conf
+ M frontend/src/App.vue
+ M frontend/src/audience/AudienceFinder.vue
+ M frontend/src/audience/AudienceResult.vue
+ M frontend/src/campaigns/CampaignItem.vue
+ M frontend/src/campaigns/CampaignList.test.ts
+ M frontend/src/campaigns/CampaignList.vue
+ M frontend/src/components/StatusItem.vue
+ M frontend/src/drafts/CampaignApproval.vue
+ M frontend/src/drafts/CampaignDrafts.test.ts
+ M frontend/src/drafts/CampaignDrafts.vue
+ M frontend/src/drafts/DraftText.vue
+ M frontend/src/drafts/saveDraft.ts
+ M frontend/src/drafts/streamDrafts.ts
+ M frontend/src/drafts/useApproval.ts
+ M frontend/src/drafts/useDrafts.ts
+ M frontend/src/status/SystemStatus.vue
+ M frontend/src/style.css
+ M frontend/vite.config.ts
+ .env.example                                       |   2 +
+ CLAUDE.md                                          |   8 +-
+ DECISIONS.md                                       |   8 +
+ README.md                                          |   4 +-
+ backend/cmd/api/main_test.go                       |   2 +-
+ backend/cmd/mockprovider/main.go                   |   1 +
+ backend/cmd/mockprovider/main_test.go              |   3 +-
+ backend/cmd/setup/main_integration_test.go         |   2 +-
+ backend/cmd/worker/main_integration_test.go        |  23 ++-
+ backend/internal/api/api_integration_test.go       |  10 +-
+ backend/internal/api/audience_integration_test.go  |   4 +-
+ backend/internal/api/campaigns.go                  |  11 +-
+ backend/internal/api/campaigns_integration_test.go |  24 +--
+ backend/internal/campaign/approval.go              |   4 +-
+ backend/internal/campaign/campaign.go              |  12 +-
+ backend/internal/delivery/queue.go                 |  14 +-
+ backend/internal/delivery/rate_integration_test.go |   5 +-
+ backend/internal/delivery/worker.go                |  58 ++++---
+ .../internal/delivery/worker_integration_test.go   | 172 ++++++++++++++----
+ backend/internal/provider/behavior.go              |  14 +-
+ backend/internal/provider/behavior_test.go         |  28 +++
+ .../internal/provider/provider_integration_test.go |   2 +-
+ backend/internal/testdb/proxy.go                   |   5 +-
+ backend/internal/testdb/testdb.go                  |   4 +
+ compose.test.yaml                                  |   3 +-
+ compose.yaml                                       |   1 +
+ docs/requirements.md                               |   2 +-
+ docs/specs/04-approval-and-delivery.md             |  32 ++--
+ frontend/nginx.conf                                |   4 +
+ frontend/src/App.vue                               |  42 ++++-
+ frontend/src/audience/AudienceFinder.vue           |  49 +++++-
+ frontend/src/audience/AudienceResult.vue           | 116 ++++++++++++-
+ frontend/src/campaigns/CampaignItem.vue            | 192 +++++++++++++++++++--
+ frontend/src/campaigns/CampaignList.test.ts        |   9 +
+ frontend/src/campaigns/CampaignList.vue            |  26 ++-
+ frontend/src/components/StatusItem.vue             |  14 +-
+ frontend/src/drafts/CampaignApproval.vue           |  12 +-
+ frontend/src/drafts/CampaignDrafts.test.ts         |  72 ++++++--
+ frontend/src/drafts/CampaignDrafts.vue             | 136 +++++++++++++--
+ frontend/src/drafts/DraftText.vue                  |  34 +++-
+ frontend/src/drafts/saveDraft.ts                   |   4 +-
+ frontend/src/drafts/streamDrafts.ts                |  10 +-
+ frontend/src/drafts/useApproval.ts                 |  11 +-
+ frontend/src/drafts/useDrafts.ts                   |  13 ++
+ frontend/src/status/SystemStatus.vue               |   3 +-
+ frontend/src/style.css                             | 151 +++++++++++++---
+ frontend/vite.config.ts                            |   1 +
+ 47 files changed, 1144 insertions(+), 213 deletions(-)
+17:03:00 .env.example
+17:05:23 CLAUDE.md
+17:05:14 DECISIONS.md
+17:05:14 README.md
+17:01:38 backend/cmd/api/main_test.go
+17:03:00 backend/cmd/mockprovider/main.go
+17:02:57 backend/cmd/mockprovider/main_test.go
+17:01:38 backend/cmd/setup/main_integration_test.go
+17:01:38 backend/cmd/worker/main_integration_test.go
+17:01:38 backend/internal/api/api_integration_test.go
+17:01:38 backend/internal/api/audience_integration_test.go
+17:04:23 backend/internal/api/campaigns.go
+17:03:53 backend/internal/api/campaigns_integration_test.go
+17:04:23 backend/internal/campaign/approval.go
+17:04:23 backend/internal/campaign/campaign.go
+16:59:38 backend/internal/delivery/queue.go
+17:01:38 backend/internal/delivery/rate_integration_test.go
+16:59:38 backend/internal/delivery/worker.go
+17:01:38 backend/internal/delivery/worker_integration_test.go
+17:03:00 backend/internal/provider/behavior.go
+17:02:57 backend/internal/provider/behavior_test.go
+17:01:38 backend/internal/provider/provider_integration_test.go
+17:01:38 backend/internal/testdb/proxy.go
+17:01:38 backend/internal/testdb/testdb.go
+17:02:40 compose.test.yaml
+17:03:00 compose.yaml
+16:37:45 docs/requirements.md
+17:05:38 docs/specs/04-approval-and-delivery.md
+17:04:53 frontend/nginx.conf
+17:01:51 frontend/src/App.vue
+17:01:51 frontend/src/audience/AudienceFinder.vue
+17:01:51 frontend/src/audience/AudienceResult.vue
+17:03:00 frontend/src/campaigns/CampaignItem.vue
+17:03:53 frontend/src/campaigns/CampaignList.test.ts
+17:04:23 frontend/src/campaigns/CampaignList.vue
+17:01:51 frontend/src/components/StatusItem.vue
+17:01:51 frontend/src/drafts/CampaignApproval.vue
+17:03:53 frontend/src/drafts/CampaignDrafts.test.ts
+17:04:23 frontend/src/drafts/CampaignDrafts.vue
+17:01:51 frontend/src/drafts/DraftText.vue
+17:04:23 frontend/src/drafts/saveDraft.ts
+17:04:23 frontend/src/drafts/streamDrafts.ts
+17:04:23 frontend/src/drafts/useApproval.ts
+17:04:23 frontend/src/drafts/useDrafts.ts
+17:01:51 frontend/src/status/SystemStatus.vue
+17:01:51 frontend/src/style.css
+17:04:53 frontend/vite.config.ts
+diff --git a/frontend/nginx.conf b/frontend/nginx.conf
+index 99a86b5..0388250 100644
+--- a/frontend/nginx.conf
++++ b/frontend/nginx.conf
+@@ -2,6 +2,10 @@ server {
+     listen 8080;
+     root /usr/share/nginx/html;
+ 
++    # No other website may show this page inside its own. It could trick a person into clicking "Approve" or "Start
++    # sending", and the API couldn't tell. A location with its own add_header would lose this one.
++    add_header Content-Security-Policy "frame-ancestors 'none'" always;
++
+     # Docker's own name server.
+     resolver 127.0.0.11 valid=5s;
+ 
+diff --git a/frontend/src/App.vue b/frontend/src/App.vue
+index 6866adc..bc0e06c 100644
+--- a/frontend/src/App.vue
++++ b/frontend/src/App.vue
+@@ -8,10 +8,50 @@ const finder = useTemplateRef<InstanceType<typeof AudienceFinder>>('finder')
+ </script>
+ 
+ <template>
+-  <main>
++  <header class="top">
+     <h1>Smart Campaign Composer</h1>
++  </header>
++  <main>
+     <AudienceFinder ref="finder" />
+     <CampaignList :current="finder?.campaignId" />
+     <SystemStatus />
+   </main>
+ </template>
++
++<style scoped>
++.top {
++  border-bottom: 3px solid var(--accent);
++  background: var(--ink);
++  color: #ffffff;
++}
++
++h1 {
++  display: flex;
++  align-items: center;
++  gap: 0.75rem;
++  max-width: 66rem;
++  margin: 0 auto;
++  padding: 1rem 1.5rem;
++  font-size: 1.125rem;
++  font-weight: 650;
++  letter-spacing: -0.01em;
++}
++
++/* A message bubble. */
++h1::before {
++  content: '';
++  width: 1.625rem;
++  height: 1.375rem;
++  border-radius: 0.5rem 0.5rem 0.5rem 0.125rem;
++  background:
++    linear-gradient(#ffffff 0 0) 0.375rem 0.4375rem / 0.875rem 0.125rem no-repeat,
++    linear-gradient(#ffffff 0 0) 0.375rem 0.75rem / 0.5rem 0.125rem no-repeat,
++    var(--accent);
++}
++
++@media (max-width: 40rem) {
++  h1 {
++    padding: 0.875rem 1rem;
++  }
++}
++</style>
+diff --git a/frontend/src/audience/AudienceFinder.vue b/frontend/src/audience/AudienceFinder.vue
+index a1c83a2..4a41002 100644
+--- a/frontend/src/audience/AudienceFinder.vue
++++ b/frontend/src/audience/AudienceFinder.vue
+@@ -83,7 +83,7 @@ watch(result, (latest) => {
+     </form>
+ 
+     <div aria-live="polite">
+-      <p v-if="waiting">Finding the audience…</p>
++      <p v-if="waiting" class="waiting">Finding the audience…</p>
+       <template v-else-if="result && !outdated">
+         <AudienceResult :result="result" />
+         <p v-if="!selection">No messages are written, because {{ whyNoDrafts }}.</p>
+@@ -106,31 +106,68 @@ watch(result, (latest) => {
+ 
+ <style scoped>
+ .model-note {
+-  padding: 0.5rem 0.75rem;
+-  border-left: 3px solid var(--neutral);
++  max-width: 48rem;
++  margin: -0.5rem 0 1.25rem;
+   color: var(--neutral);
+ }
+ 
+ form {
+   display: grid;
+-  gap: 0.5rem;
++  gap: 0.75rem;
+   margin-bottom: 1rem;
++  padding: 1.5rem;
++  border: 1px solid var(--border);
++  border-radius: var(--radius);
++  background: var(--surface);
++  box-shadow: var(--shadow);
+ }
+ 
+ label {
+-  font-weight: 600;
++  font-weight: 650;
+ }
+ 
+ .actions {
+   display: flex;
++  flex-wrap: wrap;
+   align-items: center;
+   justify-content: space-between;
+-  gap: 1rem;
++  gap: 0.75rem 1rem;
+   color: var(--neutral);
++  font-size: 0.875rem;
++  font-variant-numeric: tabular-nums;
++}
++
++.actions button {
++  font-size: 1rem;
+ }
+ 
+ .bad {
+   color: var(--bad);
+   font-weight: 600;
+ }
++
++.waiting {
++  margin: 0;
++  padding: 1.25rem 1.5rem;
++  border: 1px dashed var(--border-strong);
++  border-radius: var(--radius);
++  color: var(--neutral);
++  animation: breathe 1.6s ease-in-out infinite;
++}
++
++@keyframes breathe {
++  50% {
++    border-color: var(--accent);
++  }
++}
++
++@media (max-width: 40rem) {
++  form {
++    padding: 1rem;
++  }
++
++  .actions button {
++    width: 100%;
++  }
++}
+ </style>
+diff --git a/frontend/src/audience/AudienceResult.vue b/frontend/src/audience/AudienceResult.vue
+index 5a5dae8..d997438 100644
+--- a/frontend/src/audience/AudienceResult.vue
++++ b/frontend/src/audience/AudienceResult.vue
+@@ -109,42 +109,140 @@ function notUsed(cities: string[]) {
+ 
+ <style scoped>
+ .result {
+-  padding: 0.25rem 1rem;
++  padding: 1.5rem;
+   border: 1px solid var(--border);
+-  border-radius: 0.5rem;
++  border-radius: var(--radius);
++  background: var(--surface);
++  box-shadow: var(--shadow);
+   overflow-wrap: anywhere;
+ }
+ 
++.result:has(> .bad) {
++  border-color: var(--bad);
++  background: var(--bad-tint);
++  box-shadow: none;
++}
++
++.result > :first-child {
++  margin-top: 0;
++}
++
++.result > :last-child {
++  margin-bottom: 0;
++}
++
+ h3 {
+-  font-size: 1rem;
++  margin: 0 0 0.75rem;
+ }
+ 
+ .bad {
+   color: var(--bad);
+ }
+ 
++ul {
++  padding-left: 1.25rem;
++}
++
++li + li {
++  margin-top: 0.25rem;
++}
++
++.conditions,
++.parts {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 0.5rem;
++  margin: 0 0 1rem;
++  padding: 0;
++  list-style: none;
++}
++
++.conditions li,
++.parts li {
++  margin: 0;
++  padding: 0.3125rem 0.875rem;
++  border-radius: 1.125rem;
++  background: var(--sand);
++  font-size: 0.9375rem;
++}
++
++.parts li {
++  background: var(--notice-tint);
++  color: var(--notice);
++}
++
+ dl {
+   display: grid;
+-  grid-template-columns: 1fr 1fr;
+-  gap: 1rem;
++  grid-template-columns: 1.25fr 1.25fr 1fr 1fr;
++  gap: 0.75rem;
++  margin: 1.25rem 0;
++}
++
++dl > div {
++  display: flex;
++  flex-direction: column;
++  justify-content: space-between;
++  gap: 0.5rem;
++  padding: 1rem 1.125rem;
++  border-radius: var(--radius-small);
++  background: var(--page);
+ }
+ 
+ dt,
+ .hint {
+   color: var(--neutral);
++  font-size: 0.875rem;
+ }
+ 
+ dd {
+   margin: 0;
+-  font-weight: 600;
++  font-size: 1.5rem;
++  font-weight: 650;
++  font-variant-numeric: tabular-nums;
++  letter-spacing: -0.02em;
++  line-height: 1.1;
++}
++
++.main dd {
++  font-size: 2.25rem;
++  font-weight: 700;
++}
++
++/* "Can be reached": only these people can get a message. */
++.main + .main {
++  background: var(--ink);
++  color: #ffffff;
++}
++
++.main + .main dt {
++  color: var(--sand);
+ }
+ 
+ .other-cities {
++  padding: 0.625rem 0.875rem;
++  border-radius: var(--radius-small);
++  background: var(--notice-tint);
++  color: var(--notice);
+   font-weight: 600;
+ }
+ 
+-.main dd {
+-  font-size: 1.75rem;
+-  line-height: 1.2;
++@media (max-width: 48rem) {
++  dl {
++    grid-template-columns: 1fr 1fr;
++  }
++}
++
++@media (max-width: 40rem) {
++  .result {
++    padding: 1rem;
++  }
++
++  dl > div {
++    padding: 0.875rem;
++  }
++
++  .main dd {
++    font-size: 1.75rem;
++  }
+ }
+ </style>
+diff --git a/frontend/src/campaigns/CampaignItem.vue b/frontend/src/campaigns/CampaignItem.vue
+index 30f84ce..cd3f542 100644
+--- a/frontend/src/campaigns/CampaignItem.vue
++++ b/frontend/src/campaigns/CampaignItem.vue
+@@ -69,7 +69,7 @@ const rows: [string, (channel: ChannelProgress) => string][] = [
+ </script>
+ 
+ <template>
+-  <details :open="open">
++  <details :open="open" :class="{ finished, 'not-started': !campaign.started }">
+     <summary>
+       <span class="brief">{{ campaign.brief }}</span>
+       <span class="summary">{{ summary }}</span>
+@@ -85,7 +85,7 @@ const rows: [string, (channel: ChannelProgress) => string][] = [
+           </tr>
+         </thead>
+         <tbody>
+-          <tr v-for="[name, value] in rows" :key="name">
++          <tr v-for="[name, value] in rows" :key="name" :class="{ 'requests-per-second': name === 'Requests per second' }">
+             <th scope="row">{{ name }}</th>
+             <td v-for="channel in campaign.channels" :key="channel.channel">{{ value(channel) }}</td>
+           </tr>
+@@ -113,60 +113,224 @@ const rows: [string, (channel: ChannelProgress) => string][] = [
+ 
+ <style scoped>
+ details {
+-  margin-bottom: 0.75rem;
+-  padding: 0.75rem;
+   border: 1px solid var(--border);
+-  border-radius: 0.5rem;
++  border-radius: var(--radius);
++  background: var(--surface);
++  box-shadow: var(--shadow);
++
++  --state: var(--accent);
++  --state-text: var(--accent-stronger);
++  --state-tint: var(--accent-tint);
++}
++
++.finished {
++  --state: var(--good);
++  --state-text: var(--good);
++  --state-tint: var(--good-tint);
++}
++
++.not-started {
++  --state: var(--notice);
++  --state-text: var(--notice);
++  --state-tint: var(--notice-tint);
+ }
+ 
+ summary {
++  display: grid;
++  grid-template-columns: minmax(0, 1fr) auto auto;
++  align-items: center;
++  gap: 0.5rem 1rem;
++  padding: 1.125rem 1.5rem;
++  border-radius: var(--radius);
++  list-style: none;
+   cursor: pointer;
+ }
+ 
++summary::-webkit-details-marker {
++  display: none;
++}
++
++/* The arrow. */
++summary::after {
++  content: '';
++  width: 0.5rem;
++  height: 0.5rem;
++  border: solid var(--neutral);
++  border-width: 0 2px 2px 0;
++  transform: translateY(-25%) rotate(45deg);
++  transition: transform 0.15s;
++}
++
++[open] > summary::after {
++  transform: translateY(25%) rotate(225deg);
++}
++
+ .brief {
+-  font-weight: 600;
++  font-weight: 650;
+   overflow-wrap: anywhere;
+ }
+ 
++/* A brief can have 2,000 characters. It is complete when the campaign is open. */
++details:not([open]) .brief {
++  display: -webkit-box;
++  overflow: hidden;
++  -webkit-box-orient: vertical;
++  -webkit-line-clamp: 2;
++  line-clamp: 2;
++}
++
+ .summary {
+-  display: block;
+-  color: var(--neutral);
++  padding: 0.25rem 0.75rem;
++  border-radius: 1rem;
++  background: var(--state-tint);
++  color: var(--state-text);
++  font-size: 0.875rem;
++  font-weight: 600;
++  font-variant-numeric: tabular-nums;
++}
++
++.summary::before {
++  content: '';
++  display: inline-block;
++  width: 0.5rem;
++  height: 0.5rem;
++  margin-right: 0.5rem;
++  border-radius: 50%;
++  background: var(--state);
++}
++
++details > :not(summary) {
++  margin: 0 1.5rem 1.25rem;
+ }
+ 
+ progress {
+-  width: 100%;
+-  margin-top: 0.75rem;
+-  accent-color: var(--good);
++  display: block;
++  width: calc(100% - 3rem);
++  height: 0.625rem;
++  border: 0;
++  border-radius: 1rem;
++  background: var(--sand);
++  appearance: none;
++  overflow: hidden;
++}
++
++/* Each browser only knows its own of these, and ignores a rule that names both. */
++progress::-webkit-progress-bar {
++  background: var(--sand);
++}
++
++progress::-webkit-progress-value {
++  border-radius: 1rem;
++  background: var(--state);
++  transition: width 0.4s;
++}
++
++progress::-moz-progress-bar {
++  border-radius: 1rem;
++  background: var(--state);
+ }
+ 
+ table {
+-  width: 100%;
++  width: calc(100% - 3rem);
+   border-collapse: collapse;
++  font-size: 0.9375rem;
+   font-variant-numeric: tabular-nums; /* so that the numbers don't jump */
+ }
+ 
+ th,
+ td {
+-  padding: 0.25rem 0;
++  width: 27%;
++  padding: 0.5rem 0.75rem;
+   border-bottom: 1px solid var(--border);
+   text-align: right;
+ }
+ 
++thead th {
++  color: var(--neutral);
++  font-size: 0.8125rem;
++  font-weight: 600;
++}
++
++td {
++  font-weight: 600;
++}
++
+ th:first-child {
++  width: auto;
++  color: var(--neutral);
+   font-weight: 400;
+   text-align: left;
+ }
+ 
++tbody tr:last-child > * {
++  border-bottom: 0;
++}
++
++tbody tr:hover {
++  background: var(--page);
++}
++
++/* What happened to the messages comes first, then how the provider is doing. */
++.requests-per-second > * {
++  border-top: 2px solid var(--border-strong);
++}
++
+ .note {
+   color: var(--neutral);
++  font-size: 0.875rem;
++}
++
++.note:not(:last-child) {
++  margin-bottom: 0.375rem;
+ }
+ 
+ .actions {
+   display: flex;
+-  gap: 0.5rem;
++  flex-wrap: wrap;
++  gap: 0.75rem;
+ }
+ 
+ .bad {
++  padding: 0.75rem 1rem;
++  border-radius: var(--radius-small);
++  background: var(--bad-tint);
+   color: var(--bad);
+ }
++
++@media (max-width: 48rem) {
++  summary {
++    grid-template-columns: minmax(0, 1fr) auto;
++  }
++
++  .summary {
++    grid-row: 2;
++    grid-column: 1 / -1;
++    justify-self: start;
++  }
++}
++
++@media (max-width: 40rem) {
++  summary {
++    padding: 1rem;
++  }
++
++  details > :not(summary) {
++    margin-inline: 1rem;
++  }
++
++  progress,
++  table {
++    width: calc(100% - 2rem);
++  }
++
++  th,
++  td {
++    width: 24%;
++    padding-inline: 0.25rem;
++  }
++
++  .actions button {
++    flex: 1 1 auto;
++  }
++}
+ </style>
+diff --git a/frontend/src/campaigns/CampaignList.test.ts b/frontend/src/campaigns/CampaignList.test.ts
+index 0ad7eb5..444a7b3 100644
+--- a/frontend/src/campaigns/CampaignList.test.ts
++++ b/frontend/src/campaigns/CampaignList.test.ts
+@@ -79,6 +79,15 @@ test('says that there are no campaigns only when it knows that', async () => {
+   expect(source().url).toBe('/api/campaigns/events')
+ })
+ 
++// The API sends the 10 newest and all that still have work to do.
++test('says when older campaigns can be missing', async () => {
++  const campaigns = Array.from({ length: 10 }, (_, i) => campaign({ id: i + 1 }))
++  await arrives(...campaigns.slice(1))
++  expect(page.text()).not.toContain('newest')
++  await arrives(...campaigns)
++  expect(page.text()).toContain('10 newest')
++})
++
+ test('shows the numbers of each channel', async () => {
+   await arrives(campaign())
+   expect(page.findAll('thead th').map((cell) => cell.text())).toEqual(['', 'SMS', 'Email'])
+diff --git a/frontend/src/campaigns/CampaignList.vue b/frontend/src/campaigns/CampaignList.vue
+index df26b51..f89b1c3 100644
+--- a/frontend/src/campaigns/CampaignList.vue
++++ b/frontend/src/campaigns/CampaignList.vue
+@@ -3,6 +3,9 @@ import { computed } from 'vue'
+ import CampaignItem from './CampaignItem.vue'
+ import { useCampaigns } from './useCampaigns'
+ 
++// The API always sends this many, and older ones only while they have messages to send.
++const newest = 10
++
+ defineProps<{
+   /** The campaign that the marketer is working on above. */
+   current?: number
+@@ -23,6 +26,9 @@ const notice = computed(() => {
+     <h2 id="campaigns">Campaigns</h2>
+     <p role="status" :class="{ bad: lost }">{{ notice }}</p>
+     <p v-if="campaigns?.length === 0">No campaign has been approved yet.</p>
++    <p v-if="campaigns && campaigns.length >= newest">
++      These are the {{ newest }} newest campaigns, and older ones that still have messages to send.
++    </p>
+     <div :class="{ old: lost }">
+       <CampaignItem v-for="campaign in campaigns" :key="campaign.id" :campaign="campaign" :current="campaign.id === current" />
+     </div>
+@@ -30,11 +36,25 @@ const notice = computed(() => {
+ </template>
+ 
+ <style scoped>
+-.campaigns {
+-  margin-top: 2rem;
++.campaigns > div {
++  display: grid;
++  grid-template-columns: minmax(0, 1fr);
++  gap: 1rem;
++}
++
++.campaigns > p {
++  margin: 0 0 1rem;
++  color: var(--neutral);
++}
++
++.campaigns > p:empty {
++  margin: 0;
+ }
+ 
+-.bad {
++.campaigns > .bad {
++  padding: 0.75rem 1rem;
++  border-radius: var(--radius-small);
++  background: var(--bad-tint);
+   color: var(--bad);
+ }
+ 
+diff --git a/frontend/src/components/StatusItem.vue b/frontend/src/components/StatusItem.vue
+index a3d4e2b..dde2456 100644
+--- a/frontend/src/components/StatusItem.vue
++++ b/frontend/src/components/StatusItem.vue
+@@ -21,7 +21,13 @@ defineProps<{ label: string; text: string; tone: Tone }>()
+   gap: 1rem;
+   padding: 0.75rem 1rem;
+   border: 1px solid var(--border);
+-  border-radius: 0.5rem;
++  border-radius: var(--radius-small);
++  background: var(--surface);
++  font-size: 0.9375rem;
++}
++
++dt {
++  color: var(--neutral);
+ }
+ 
+ dd {
+@@ -32,9 +38,9 @@ dd {
+ dd::before {
+   content: '';
+   display: inline-block;
+-  width: 0.6em;
+-  height: 0.6em;
+-  margin-right: 0.5em;
++  width: 0.5rem;
++  height: 0.5rem;
++  margin-right: 0.5rem;
+   border-radius: 50%;
+   background: currentColor;
+ }
+diff --git a/frontend/src/drafts/CampaignApproval.vue b/frontend/src/drafts/CampaignApproval.vue
+index c472baf..aa5b2c9 100644
+--- a/frontend/src/drafts/CampaignApproval.vue
++++ b/frontend/src/drafts/CampaignApproval.vue
+@@ -29,7 +29,15 @@ const messages = computed(() => describeMessages(props.campaign.bySms, props.cam
+ <style scoped>
+ .approval {
+   display: flex;
+-  gap: 0.5rem;
+-  margin-top: 1rem;
++  flex-wrap: wrap;
++  justify-content: flex-end;
++  gap: 0.75rem;
++  margin-top: 1.25rem;
++}
++
++@media (max-width: 40rem) {
++  .approval button {
++    flex: 1 1 auto;
++  }
+ }
+ </style>
+diff --git a/frontend/src/drafts/CampaignDrafts.test.ts b/frontend/src/drafts/CampaignDrafts.test.ts
+index 72399fd..7131c34 100644
+--- a/frontend/src/drafts/CampaignDrafts.test.ts
++++ b/frontend/src/drafts/CampaignDrafts.test.ts
+@@ -528,16 +528,68 @@ describe('approving', () => {
+     expect(page.find('[role=alert]').exists()).toBe(false)
+   })
+ 
+-  test('checks the texts again when another version is saved', async () => {
+-    await openFinished()
+-    await click(
+-      approve,
+-      () => answer(409, { error: 'old_version' }),
+-      () => answer(200, { check: ready, campaign: { ...campaign, version: 2 } }),
+-    )
+-    expect(requests().at(-1)).toEqual(['PUT', '/api/campaigns/7/draft', { version: 2, draft }])
+-    expect(buttons()).toEqual([approve])
+-    expect(page.find('[role=alert]').text()).toContain('Another version')
++  // This happens with a second tab, or if the answer to an approval got lost that had saved new recipients.
++  describe('when another version is saved', () => {
++    /** Refuses versions as the API does. */
++    function apiHas(saved: number) {
++      fetchMock.mockImplementation((url: string, options: RequestInit) => {
++        const { version } = JSON.parse(options.body as string)
++        const isEdit = url.endsWith('/draft')
++        if (isEdit ? version <= saved : version !== saved) return answer(409, { error: 'old_version', version: saved })
++        if (!isEdit) return noContent()
++        saved = version
++        return answer(200, { check: ready, campaign: { ...campaign, version } })
++      })
++    }
++    const alert = () => page.find('[role=alert]').text()
++
++    test('saves the texts on the screen as the newest one, which can be approved', async () => {
++      await openFinished()
++      apiHas(3)
++      await click(approve)
++      expect(requests().at(-1)).toEqual(['PUT', '/api/campaigns/7/draft', { version: 4, draft }])
++      expect(alert()).toContain('saved again')
++      expect(buttons()).toEqual([approve])
++      await click(approve)
++      expect(requests().at(-1)).toEqual(['POST', '/api/campaigns/7/approval', { version: 4, brief }])
++      expect(status()).toContain('Approved')
++    })
++
++    test('does the same instead of starting', async () => {
++      await openFinished()
++      await click(approve)
++      apiHas(3)
++      await click('Start sending')
++      expect(requests().at(-1)).toEqual(['PUT', '/api/campaigns/7/draft', { version: 4, draft }])
++      expect(alert()).toContain('saved again')
++      expect(buttons()).toEqual([approve])
++    })
++
++    test('does not say that the texts were saved if they were not', async () => {
++      await openFinished()
++      await click(
++        approve,
++        () => answer(409, { error: 'old_version', version: 3 }),
++        () => answer(503, { error: 'database_unavailable' }),
++      )
++      expect(alert()).toContain('Another version')
++      expect(page.text()).not.toContain('saved again')
++      expect(status()).toContain("couldn't be checked")
++      expect(buttons()).toEqual(['Check again'])
++    })
++
++    test('can check an edit again', async () => {
++      vi.useFakeTimers()
++      await openFinished()
++      apiHas(5)
++      await page.find('textarea').setValue('new')
++      await vi.advanceTimersByTimeAsync(400)
++      await settle()
++      expect(status()).toContain('newer version')
++      await click('Check again')
++      expect(requests().at(-1)).toEqual(['PUT', '/api/campaigns/7/draft', { version: 6, draft: { ...draft, sms: 'new' } }])
++      expect(status()).toContain('Ready')
++    })
+   })
+ 
+   describe('and then', () => {
+diff --git a/frontend/src/drafts/CampaignDrafts.vue b/frontend/src/drafts/CampaignDrafts.vue
+index fdb34a8..cdd727a 100644
+--- a/frontend/src/drafts/CampaignDrafts.vue
++++ b/frontend/src/drafts/CampaignDrafts.vue
+@@ -16,7 +16,7 @@ const props = defineProps<{
+ }>()
+ const emit = defineEmits<{ modelChanged: []; done: [] }>()
+ 
+-const { draft, state, check, error, campaign, edited, start, edit, checkAgain, show } = useDrafts()
++const { draft, state, check, error, campaign, edited, start, edit, checkAgain, replaceSaved, show } = useDrafts()
+ const approval = useApproval()
+ const { locked, state: approvalState, error: approvalError } = approval
+ 
+@@ -48,10 +48,13 @@ const errors: Record<DraftError, string> = {
+   already_started: "The campaign has been started already, so it can't be changed.",
+ }
+ 
+-// What only means something for an approval. Everything else is the same as for the drafts.
+-const approvalErrors: Partial<Record<DraftError, string>> = {
+-  old_version: 'Another version of this campaign is saved, so the one on your screen was checked and saved again. Approve it if it is right.',
+-}
++const approvalProblem = computed(() => {
++  if (!approvalError.value) return ''
++  if (approvalError.value !== 'old_version') return errors[approvalError.value]
++  return state.value === 'checked'
++    ? 'Another version of this campaign was saved, so the one on your screen was checked and saved again. Approve it if it is right.'
++    : 'Another version of this campaign is saved.'
++})
+ 
+ // An older check says nothing about the texts as they are now, and no check says anything about a new brief.
+ const ready = computed(() => !props.outdated && state.value === 'checked' && check.value!.ready)
+@@ -125,7 +128,17 @@ function writeAgain() {
+ async function approve() {
+   const changed = await approval.approve(campaign.value!, props.brief)
+   if (changed) show(changed)
+-  else if (approvalError.value === 'old_version') checkAgain()
++  else keepThisVersion()
++}
++
++async function startSending() {
++  await approval.start(campaign.value!)
++  keepThisVersion()
++}
++
++/** If the API has another version, the marketer gets the one on the screen to approve. */
++function keepThisVersion() {
++  if (approvalError.value === 'old_version') replaceSaved(approval.savedVersion.value)
+ }
+ 
+ defineExpose({ edited, mayReplace, locked, campaignId: computed(() => campaign.value?.id) })
+@@ -156,11 +169,12 @@ watch(error, (latest) => {
+     <button v-if="!outdated && state === 'uncheckable'" type="button" @click="checkAgain">Check again</button>
+     <button v-else-if="!outdated && bad" type="button" :disabled="!model" @click="writeAgain">Write the messages again</button>
+ 
+-    <div :class="{ 'old-previews': outdated || (check && state !== 'checked') }">
++    <div class="texts" :class="{ 'old-previews': outdated || (check && state !== 'checked') }">
+       <template v-for="{ part, ...details } in parts" :key="part">
+         <DraftText
+           v-if="check || draft[part] !== ''"
+           v-bind="details"
++          :class="part"
+           :text="draft[part]"
+           :checked="check !== undefined"
+           :preview="check?.preview[part]"
+@@ -170,14 +184,14 @@ watch(error, (latest) => {
+       </template>
+     </div>
+ 
+-    <p v-if="approvalError" role="alert" class="bad">{{ approvalErrors[approvalError] ?? errors[approvalError] }}</p>
++    <p v-if="approvalProblem" role="alert" class="bad">{{ approvalProblem }}</p>
+     <CampaignApproval
+       v-if="campaign && (ready || locked)"
+       :campaign="campaign"
+       :state="approvalState"
+       @approve="approve"
+       @cancel="approval.cancel(campaign)"
+-      @start="approval.start(campaign)"
++      @start="startSending"
+       @done="emit('done')"
+     />
+   </section>
+@@ -185,24 +199,122 @@ watch(error, (latest) => {
+ 
+ <style scoped>
+ .drafts {
+-  margin-top: 1.5rem;
++  margin-top: 3rem;
++}
++
++[role='status'],
++[role='alert'] {
++  margin: 0 0 1rem;
++  padding: 0.75rem 1rem;
++  border-radius: var(--radius-small);
++  background: var(--sand);
+ }
+ 
+ .good {
++  background: var(--good-tint);
+   color: var(--good);
+ }
+ 
+ .bad {
++  background: var(--bad-tint);
+   color: var(--bad);
+ }
+ 
++.problems {
++  margin: 0 0 1rem;
++  padding: 0 0 0 2.25rem;
++}
++
++.problems li + li {
++  margin-top: 0.25rem;
++}
++
+ .warning {
+-  padding: 0.5rem 0.75rem;
+-  border-left: 3px solid var(--neutral);
++  margin: 0 0 1rem;
++  padding: 0.75rem 1rem;
++  border-radius: var(--radius-small);
++  background: var(--notice-tint);
++  color: var(--notice);
++}
++
++.drafts > button {
++  margin-bottom: 1rem;
++}
++
++/* The SMS on the left. On the right, the subject and the body look like one email. */
++.texts {
++  display: grid;
++  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
++  grid-template-rows: auto 1fr;
++  column-gap: 1rem;
++}
++
++.sms {
++  grid-area: 1 / 1 / span 2;
++  align-self: start;
++  position: sticky; /* next to the much longer email */
++  top: 1rem;
++}
++
++/* Room for 160 characters. */
++.sms :deep(textarea) {
++  min-height: 9.125rem;
++}
++
++.subject {
++  grid-area: 1 / 2;
++}
++
++.subject:not(:last-child) {
++  padding-bottom: 0;
++  border-bottom: 0;
++  border-radius: var(--radius) var(--radius) 0 0;
++}
++
++.body {
++  grid-area: 2 / 2;
++}
++
++.subject + .body {
++  border-top: 0;
++  border-radius: 0 0 var(--radius) var(--radius);
++}
++
++.sms :deep(.preview p) {
++  justify-self: start;
++  max-width: 21rem;
++  padding: 0.625rem 0.875rem;
++  border-radius: 1.125rem 1.125rem 1.125rem 0.25rem;
++  background: var(--ink);
++  color: #ffffff;
++}
++
++.subject :deep(.preview p) {
++  font-weight: 650;
+ }
+ 
+ .old,
+ .old-previews :deep(.preview) {
+   opacity: 0.5;
+ }
++
++@media (max-width: 48rem) {
++  .drafts {
++    margin-top: 2.25rem;
++  }
++
++  .texts {
++    display: block;
++  }
++
++  .sms {
++    position: static;
++    margin-bottom: 1rem;
++  }
++
++  /* Room for 80 characters. */
++  .subject :deep(textarea) {
++    min-height: 6.125rem;
++  }
++}
+ </style>
+diff --git a/frontend/src/drafts/DraftText.vue b/frontend/src/drafts/DraftText.vue
+index 53fa6e7..19fdcc8 100644
+--- a/frontend/src/drafts/DraftText.vue
++++ b/frontend/src/drafts/DraftText.vue
+@@ -56,32 +56,50 @@ const format = (count: number) => count.toLocaleString('en-US')
+ <style scoped>
+ .text {
+   display: grid;
+-  gap: 0.25rem;
+-  margin-top: 0.75rem;
+-  padding: 0.75rem 1rem;
++  align-content: start;
++  gap: 0.625rem;
++  padding: 1.25rem;
+   border: 1px solid var(--border);
+-  border-radius: 0.5rem;
++  border-radius: var(--radius);
++  background: var(--surface);
+   overflow-wrap: anywhere;
+ }
+ 
++/* No shadow, because the subject and the body are two boxes that look like one. */
+ .unchecked {
+   border-style: dashed;
++  border-color: var(--border-strong);
+   color: var(--neutral);
+ }
+ 
+ .name {
+-  color: var(--neutral);
+-  font-size: 0.875rem;
+-  font-weight: 600;
++  color: var(--text);
++  font-size: 0.9375rem;
++  font-weight: 650;
++}
++
++.preview:not(:empty) {
++  display: grid;
++  gap: 0.5rem;
++  padding: 0.875rem 1rem;
++  border-radius: var(--radius-small);
++  background: var(--page);
+ }
+ 
+ .hint {
+   color: var(--neutral);
+-  font-size: 0.875rem;
++  font-size: 0.8125rem;
++  font-variant-numeric: tabular-nums;
+ }
+ 
+ p {
+   margin: 0;
+   white-space: pre-wrap;
+ }
++
++@media (max-width: 40rem) {
++  .text {
++    padding: 1rem;
++  }
++}
+ </style>
+diff --git a/frontend/src/drafts/saveDraft.ts b/frontend/src/drafts/saveDraft.ts
+index 4d91d48..1a48f08 100644
+--- a/frontend/src/drafts/saveDraft.ts
++++ b/frontend/src/drafts/saveDraft.ts
+@@ -1,11 +1,11 @@
+-import { knownError, type Campaign, type Check, type Draft, type DraftError } from './streamDrafts'
++import { knownError, type Campaign, type Check, type Draft, type Failure } from './streamDrafts'
+ 
+ /** Asks the API to save and check a changed draft. Like streamDrafts, it never fails. */
+ export async function saveDraft(
+   id: number,
+   request: { version: number; draft: Draft },
+   signal: AbortSignal,
+-): Promise<{ check: Check; campaign: Campaign } | { error: DraftError }> {
++): Promise<{ check: Check; campaign: Campaign } | Failure> {
+   try {
+     const response = await fetch(`/api/campaigns/${id}/draft`, {
+       method: 'PUT',
+diff --git a/frontend/src/drafts/streamDrafts.ts b/frontend/src/drafts/streamDrafts.ts
+index 4c80b7c..09a3ebf 100644
+--- a/frontend/src/drafts/streamDrafts.ts
++++ b/frontend/src/drafts/streamDrafts.ts
+@@ -96,10 +96,16 @@ export async function streamDrafts(
+   return { error: 'disconnected' }
+ }
+ 
++export interface Failure {
++  error: DraftError
++  /** What is saved, if the error is "old_version". */
++  version?: number
++}
++
+ /** The error in an answer of the API. Everything else isn't from the API. */
+-export function knownError(body: { error?: DraftError }): { error: DraftError } {
++export function knownError(body: Partial<Failure>): Failure {
+   const error = apiErrors.find((known) => known === body?.error)
+-  return { error: error ?? 'disconnected' }
++  return error === 'old_version' ? { error, version: body.version } : { error: error ?? 'disconnected' }
+ }
+ 
+ /** Reads Server-Sent Events. EventSource can't do this, because it only sends GET requests. */
+diff --git a/frontend/src/drafts/useApproval.ts b/frontend/src/drafts/useApproval.ts
+index 574b4db..2d023d1 100644
+--- a/frontend/src/drafts/useApproval.ts
++++ b/frontend/src/drafts/useApproval.ts
+@@ -1,5 +1,5 @@
+ import { computed, onUnmounted, readonly, ref } from 'vue'
+-import { knownError, type Campaign, type Check, type DraftError } from './streamDrafts'
++import { knownError, type Campaign, type Check, type DraftError, type Failure } from './streamDrafts'
+ 
+ // A little longer than the API takes at most, which is 10 seconds.
+ const timeout = 12_000
+@@ -17,6 +17,7 @@ export interface Changed {
+ export function useApproval() {
+   const state = ref<State>('open')
+   const error = ref<DraftError>()
++  const savedVersion = ref<number>() // only for "old_version"
+   let request: AbortController | undefined
+ 
+   async function approve(campaign: Campaign, brief: string): Promise<Changed | undefined> {
+@@ -44,7 +45,7 @@ export function useApproval() {
+   }
+ 
+   /** Returns nothing if the API has done it. */
+-  async function send(next: State, method: string, path: string, body?: object): Promise<Failure | undefined> {
++  async function send(next: State, method: string, path: string, body?: object): Promise<Refusal | undefined> {
+     state.value = next
+     error.value = undefined
+     const controller = new AbortController()
+@@ -53,6 +54,7 @@ export function useApproval() {
+     const failure = await ask(method, path, body, controller.signal)
+     clearTimeout(timer)
+     error.value = failure?.error
++    savedVersion.value = failure?.version
+     return failure
+   }
+ 
+@@ -61,6 +63,7 @@ export function useApproval() {
+   return {
+     state: readonly(state),
+     error: readonly(error),
++    savedVersion: readonly(savedVersion),
+     /** Whether the texts and the brief must stay as they are. */
+     locked: computed(() => state.value !== 'open'),
+     approve,
+@@ -69,9 +72,9 @@ export function useApproval() {
+   }
+ }
+ 
+-type Failure = { error: DraftError } & Partial<Changed>
++type Refusal = Failure & Partial<Changed>
+ 
+-async function ask(method: string, path: string, body: object | undefined, signal: AbortSignal): Promise<Failure | undefined> {
++async function ask(method: string, path: string, body: object | undefined, signal: AbortSignal): Promise<Refusal | undefined> {
+   try {
+     const response = await fetch(`/api/campaigns/${path}`, {
+       method,
+diff --git a/frontend/src/drafts/useDrafts.ts b/frontend/src/drafts/useDrafts.ts
+index c336d45..c4bd501 100644
+--- a/frontend/src/drafts/useDrafts.ts
++++ b/frontend/src/drafts/useDrafts.ts
+@@ -75,6 +75,7 @@ export function useDrafts() {
+     const result = await send(checkTimeout, (signal) => saveDraft(id, request, signal))
+     if (!result) return
+     if ('error' in result) {
++      skipTo(result.version)
+       error.value = result.error
+       state.value = 'uncheckable'
+     } else {
+@@ -82,6 +83,17 @@ export function useDrafts() {
+     }
+   }
+ 
++  /** Saves the texts on the page as the newest version, although the API has another one. */
++  function replaceSaved(saved?: number) {
++    skipTo(saved)
++    return checkAgain()
++  }
++
++  /** The API accepts only a higher number than the saved one. */
++  function skipTo(saved = 0) {
++    version = Math.max(version, saved)
++  }
++
+   /** Shows what the API says about exactly the texts on the page. */
+   function show(latest: { check: Check; campaign: Campaign }) {
+     check.value = latest.check
+@@ -132,6 +144,7 @@ export function useDrafts() {
+     start,
+     edit,
+     checkAgain,
++    replaceSaved,
+     show,
+   }
+ }
+diff --git a/frontend/src/status/SystemStatus.vue b/frontend/src/status/SystemStatus.vue
+index be50746..8dd4527 100644
+--- a/frontend/src/status/SystemStatus.vue
++++ b/frontend/src/status/SystemStatus.vue
+@@ -36,7 +36,8 @@ const view = computed(() => views[readiness.value])
+ <style scoped>
+ .status-list {
+   display: grid;
+-  gap: 0.5rem;
++  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
++  gap: 1rem;
+   margin: 0;
+ }
+ </style>
+diff --git a/frontend/src/style.css b/frontend/src/style.css
+index 49678cb..c1fc337 100644
+--- a/frontend/src/style.css
++++ b/frontend/src/style.css
+@@ -1,14 +1,44 @@
++/* The colors of Insider One: coral, aubergine and sand. */
+ :root {
+-  --text: #1c1e21;
+-  --border: #d5d9de;
+-  --good: #1a7f37;
+-  --bad: #c0262d;
+-  --neutral: #5c6570;
++  --accent: #f4482b;
++  --accent-strong: #d63a1e; /* White text is hard to read on --accent, so buttons are a little darker. */
++  --accent-stronger: #b52f16;
++  --accent-tint: #feefeb;
++  --ink: #261a28;
++  --sand: #efebe4;
++
++  --page: #f8f6f2;
++  --surface: #ffffff;
++  --text: var(--ink);
++  --neutral: #685d6a;
++  --border: #e4ded6;
++  --border-strong: #958b97;
++
++  /* Further from orange than usual, so that a problem doesn't look like the accent. */
++  --bad: #b0102f;
++  --bad-tint: #fdecf0;
++  --good: #14692f;
++  --good-tint: #e7f5eb;
++  --notice: #735000;
++  --notice-tint: #fdf5d6;
++
++  --radius: 1rem;
++  --radius-small: 0.625rem;
++  --shadow: 0 1px 2px rgb(38 26 40 / 5%), 0 6px 20px rgb(38 26 40 / 5%);
+ 
+   color: var(--text);
+-  background: #ffffff;
++  background: var(--page);
++  color-scheme: light;
+   font-family: system-ui, sans-serif;
++  font-size: 1rem;
+   line-height: 1.5;
++  -webkit-font-smoothing: antialiased;
++}
++
++*,
++*::before,
++*::after {
++  box-sizing: border-box;
+ }
+ 
+ body {
+@@ -16,51 +46,122 @@ body {
+ }
+ 
+ main {
+-  max-width: 40rem;
++  display: grid;
++  grid-template-columns: minmax(0, 1fr);
++  gap: 3rem;
++  max-width: 66rem;
+   margin: 0 auto;
+-  padding: 2rem 1rem;
++  padding: 2.5rem 1.5rem 4rem;
+ }
+ 
+-h1 {
+-  font-size: 1.5rem;
++h1,
++h2,
++h3 {
++  line-height: 1.25;
++  text-wrap: balance;
+ }
+ 
+ h2 {
+-  font-size: 1.125rem;
++  margin: 0 0 1rem;
++  font-size: 1.375rem;
++  font-weight: 700;
++  letter-spacing: -0.015em;
++}
++
++h3 {
++  font-size: 1.0625rem;
++  font-weight: 650;
+ }
+ 
+ textarea {
+-  box-sizing: border-box;
++  display: block;
+   width: 100%;
+-  padding: 0.5rem 0.75rem;
+-  border: 1px solid var(--border);
+-  border-radius: 0.5rem;
++  padding: 0.75rem 0.875rem;
++  border: 1px solid var(--border-strong);
++  border-radius: var(--radius-small);
++  background: var(--surface);
++  color: inherit;
+   font: inherit;
+   resize: vertical;
++  transition:
++    border-color 0.15s,
++    box-shadow 0.15s;
++}
++
++textarea::placeholder {
++  color: var(--neutral);
++  opacity: 1;
++}
++
++textarea:focus {
++  border-color: var(--accent);
++  outline: 2px solid transparent; /* visible in high contrast mode, which has no shadows */
++  box-shadow: 0 0 0 3px rgb(244 72 43 / 20%);
++}
++
++textarea:read-only {
++  border-color: var(--border);
++  background: var(--page);
++  color: var(--neutral);
+ }
+ 
+ button {
+-  padding: 0.5rem 1rem;
+-  border: 0;
+-  border-radius: 0.5rem;
+-  background: var(--text);
++  min-height: 2.75rem;
++  padding: 0.5rem 1.25rem;
++  border: 1px solid transparent;
++  border-radius: var(--radius-small);
++  background: var(--accent-strong);
+   color: #ffffff;
+   font: inherit;
++  font-weight: 600;
+   cursor: pointer;
++  transition:
++    background-color 0.15s,
++    border-color 0.15s;
++}
++
++button:hover:enabled {
++  background: var(--accent-stronger);
+ }
+ 
+ button.secondary {
+-  border: 1px solid var(--border);
+-  background: #ffffff;
++  border-color: var(--border-strong);
++  background: var(--surface);
+   color: var(--text);
+ }
+ 
+-textarea:read-only {
+-  background: #f4f5f7;
+-  color: var(--neutral);
++button.secondary:hover:enabled {
++  border-color: var(--ink);
++  background: var(--page);
++}
++
++button:focus-visible,
++summary:focus-visible {
++  outline: 3px solid var(--ink);
++  outline-offset: 2px;
+ }
+ 
+ button:disabled {
+-  opacity: 0.5;
++  opacity: 0.45;
+   cursor: default;
+ }
++
++@media (max-width: 40rem) {
++  main {
++    gap: 2.25rem;
++    padding: 1.5rem 1rem 3rem;
++  }
++
++  h2 {
++    font-size: 1.25rem;
++  }
++}
++
++@media (prefers-reduced-motion: reduce) {
++  *,
++  *::before,
++  *::after {
++    animation: none !important;
++    transition: none !important;
++  }
++}
+diff --git a/frontend/vite.config.ts b/frontend/vite.config.ts
+index d880441..1556a62 100644
+--- a/frontend/vite.config.ts
++++ b/frontend/vite.config.ts
+@@ -6,6 +6,7 @@ export default defineConfig({
+   server: {
+     port: 3000,
+     strictPort: true,
++    headers: { 'Content-Security-Policy': "frame-ancestors 'none'" }, // as in nginx.conf
+     // The browser only talks to the page's own address, so the API needs no CORS rules.
+     proxy: { '/readyz': 'http://127.0.0.1:8080', '/api': 'http://127.0.0.1:8080' },
+   },

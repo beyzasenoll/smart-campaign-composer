@@ -1,0 +1,812 @@
+diff --git a/backend/internal/campaign/approval.go b/backend/internal/campaign/approval.go
+new file mode 100644
+index 0000000..2b51674
+--- /dev/null
++++ b/backend/internal/campaign/approval.go
+@@ -0,0 +1,116 @@
++package campaign
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++
++	"github.com/jackc/pgx/v5"
++
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/content"
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
++)
++
++// Approve saves one message for each recipient and channel, with its final text. Nothing is sent before Start.
++//
++// A person approves what is on their screen, so the version and the brief must be the ones that they see. If the
++// recipients aren't the same people as before, the error is ErrRecipientsChanged. Only then, the other two values
++// say what the marketer has to see and approve instead. Approving the same version again has no effect.
++func Approve(ctx context.Context, db Database, id int64, version int32, brief string) (Campaign, content.Check, error) {
++	var now Campaign
++	var check content.Check
++	changed := false
++	err := change(ctx, db, id, func(ctx context.Context, tx pgx.Tx, saved saved) error {
++		switch {
++		case version != saved.version:
++			return ErrOldVersion
++		case brief != saved.brief:
++			return ErrOtherBrief
++		case saved.approved:
++			return nil
++		}
++		list, err := findRecipients(ctx, tx, saved.brief, saved.audience, saved.audienceAt)
++		if err != nil {
++			return err
++		}
++		check = list.check(saved.draft)
++		if !bytes.Equal(list.hash(), saved.recipients) {
++			changed = true
++			now = list.campaign(id, version+1)
++			_, err := tx.Exec(ctx, "UPDATE campaigns SET version = $2, recipients = $3 WHERE id = $1", id, now.Version, list.hash())
++			return err
++		}
++		if len(check.Problems) > 0 {
++			return ErrNotReady
++		}
++		if err := saveMessages(ctx, tx, id, saved.draft, list); err != nil {
++			return err
++		}
++		_, err = tx.Exec(ctx, "UPDATE campaigns SET approved_at = now() WHERE id = $1", id)
++		return err
++	})
++	if err == nil && changed {
++		return now, check, ErrRecipientsChanged
++	}
++	return Campaign{}, content.Check{}, err
++}
++
++func saveMessages(ctx context.Context, tx pgx.Tx, id int64, draft content.Draft, list recipients) error {
++	var rows [][]any
++	for _, person := range list {
++		text := draft.For(segment.Group{FirstName: person.FirstName, City: person.City})
++		if person.Phone != "" {
++			rows = append(rows, []any{id, person.UserID, "sms", person.Phone, nil, text.SMS})
++		}
++		if person.Email != "" {
++			rows = append(rows, []any{id, person.UserID, "email", person.Email, text.Subject, text.Body})
++		}
++	}
++	columns := []string{"campaign_id", "user_id", "channel", "address", "subject", "body"}
++	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"messages"}, columns, pgx.CopyFromRows(rows)); err != nil {
++		return fmt.Errorf("save messages: %w", err)
++	}
++	return nil
++}
++
++// Cancel takes back the approval and deletes the messages. Without an approval, it has no effect.
++func Cancel(ctx context.Context, db Database, id int64) error {
++	return change(ctx, db, id, func(ctx context.Context, tx pgx.Tx, saved saved) error {
++		if saved.started {
++			return ErrStarted
++		}
++		return cancel(ctx, tx, id)
++	})
++}
++
++func cancel(ctx context.Context, tx pgx.Tx, id int64) error {
++	if _, err := tx.Exec(ctx, "DELETE FROM messages WHERE campaign_id = $1", id); err != nil {
++		return fmt.Errorf("delete messages: %w", err)
++	}
++	if _, err := tx.Exec(ctx, "UPDATE campaigns SET approved_at = NULL WHERE id = $1", id); err != nil {
++		return fmt.Errorf("cancel approval: %w", err)
++	}
++	return nil
++}
++
++// Start lets the workers send the messages of an approved campaign. From then on, nothing can change it. Starting it
++// again has no effect.
++func Start(ctx context.Context, db Database, id int64, version int32) error {
++	return change(ctx, db, id, func(ctx context.Context, tx pgx.Tx, saved saved) error {
++		switch {
++		case version != saved.version:
++			return ErrOldVersion
++		case !saved.approved:
++			return ErrNotApproved
++		case saved.started:
++			return nil
++		}
++		if _, err := tx.Exec(ctx, "UPDATE campaigns SET started_at = now() WHERE id = $1", id); err != nil {
++			return fmt.Errorf("start campaign: %w", err)
++		}
++		if _, err := tx.Exec(ctx, "UPDATE messages SET next_attempt_at = now() WHERE campaign_id = $1", id); err != nil {
++			return fmt.Errorf("release messages: %w", err)
++		}
++		return nil
++	})
++}
+diff --git a/backend/internal/campaign/campaign.go b/backend/internal/campaign/campaign.go
+new file mode 100644
+index 0000000..bc0c6ba
+--- /dev/null
++++ b/backend/internal/campaign/campaign.go
+@@ -0,0 +1,175 @@
++// Package campaign saves campaigns and lets a person approve and start them.
++package campaign
++
++import (
++	"context"
++	"crypto/sha256"
++	"errors"
++	"fmt"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/content"
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
++)
++
++// Database is a connection or a pool.
++type Database interface {
++	segment.Database
++	Begin(ctx context.Context) (pgx.Tx, error)
++}
++
++// Campaign is the state that the marketer sees. An approval is only for this version and these numbers.
++type Campaign struct {
++	ID      int64 `json:"id"`
++	Version int32 `json:"version"`
++	BySMS   int   `json:"bySms"` // how many messages would be sent
++	ByEmail int   `json:"byEmail"`
++}
++
++// Reasons why a request has no effect.
++var (
++	ErrUnknown           = errors.New("there is no such campaign")
++	ErrOldVersion        = errors.New("the campaign has another version")
++	ErrStarted           = errors.New("the campaign has been started")
++	ErrOtherBrief        = errors.New("the texts were written for another brief")
++	ErrNotReady          = errors.New("the draft isn't ready")
++	ErrRecipientsChanged = errors.New("the recipients have changed")
++	ErrNotApproved       = errors.New("the campaign isn't approved")
++)
++
++// timeout is short, because the marketer waits, and only the database can be slow.
++const timeout = 10 * time.Second
++
++// Save saves a new campaign with a draft that a model has just written, and checks the draft. The audience is the
++// JSON of a segment.Answer to the brief. Its periods always end at the given time, so the list of recipients
++// doesn't change while the marketer is working.
++//
++// Errors are content.ErrInvalidAudience, content.ErrNobodyReachable or one from the database, which can contain
++// connection details.
++func Save(ctx context.Context, db Database, brief string, audience []byte, draft content.Draft, now time.Time) (Campaign, content.Check, error) {
++	ctx, cancel := context.WithTimeout(ctx, timeout)
++	defer cancel()
++
++	now = now.Truncate(time.Microsecond) // PostgreSQL saves no more than that
++	list, err := findRecipients(ctx, db, brief, audience, now)
++	if err != nil {
++		return Campaign{}, content.Check{}, err
++	}
++	c := list.campaign(0, 1)
++	if err := db.QueryRow(ctx, `
++		INSERT INTO campaigns (brief, audience, audience_at, sms, subject, body, recipients)
++		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
++		brief, audience, now, draft.SMS, draft.Subject, draft.Body, list.hash()).Scan(&c.ID); err != nil {
++		return Campaign{}, content.Check{}, fmt.Errorf("save campaign: %w", err)
++	}
++	return c, list.check(draft), nil
++}
++
++// Edit saves a changed draft, whether it is ready or not, and checks it. It cancels the approval, because that was
++// for other texts. The page numbers its versions, so an edit that arrives late can't replace a newer one.
++//
++// If nobody can be reached anymore, the draft is saved too, and the error is content.ErrNobodyReachable. Other
++// errors are those above, and one from the database.
++func Edit(ctx context.Context, db Database, id int64, version int32, draft content.Draft) (Campaign, content.Check, error) {
++	var c Campaign
++	var check content.Check
++	err := change(ctx, db, id, func(ctx context.Context, tx pgx.Tx, saved saved) error {
++		switch {
++		case saved.started:
++			return ErrStarted
++		case version <= saved.version:
++			return ErrOldVersion
++		}
++		list, err := findRecipients(ctx, tx, saved.brief, saved.audience, saved.audienceAt)
++		if err != nil && !errors.Is(err, content.ErrNobodyReachable) {
++			return err
++		}
++		if _, err := tx.Exec(ctx, `
++			UPDATE campaigns SET sms = $2, subject = $3, body = $4, version = $5, recipients = $6 WHERE id = $1`,
++			id, draft.SMS, draft.Subject, draft.Body, version, list.hash()); err != nil {
++			return fmt.Errorf("save draft: %w", err)
++		}
++		if err := cancel(ctx, tx, id); err != nil {
++			return err
++		}
++		c, check = list.campaign(id, version), list.check(draft)
++		return nil
++	})
++	if err == nil && c.BySMS+c.ByEmail == 0 {
++		err = content.ErrNobodyReachable
++	}
++	if err != nil {
++		return Campaign{}, content.Check{}, err
++	}
++	return c, check, nil
++}
++
++// saved is what the database has about a campaign.
++type saved struct {
++	brief      string
++	audience   []byte
++	audienceAt time.Time
++	draft      content.Draft
++	version    int32
++	recipients []byte
++	approved   bool
++	started    bool
++}
++
++// change runs a function that changes a campaign. Everything in it happens, or nothing. While it runs, all other
++// changes to this campaign wait, so that two of them can't both rely on the same state.
++func change(ctx context.Context, db Database, id int64, do func(context.Context, pgx.Tx, saved) error) error {
++	ctx, cancel := context.WithTimeout(ctx, timeout)
++	defer cancel()
++
++	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
++		var s saved
++		err := tx.QueryRow(ctx, `
++			SELECT brief, audience, audience_at, sms, subject, body, version, recipients, approved_at IS NOT NULL, started_at IS NOT NULL
++			FROM campaigns WHERE id = $1 FOR UPDATE`, id).
++			Scan(&s.brief, &s.audience, &s.audienceAt, &s.draft.SMS, &s.draft.Subject, &s.draft.Body, &s.version, &s.recipients, &s.approved, &s.started)
++		if errors.Is(err, pgx.ErrNoRows) {
++			return ErrUnknown
++		}
++		if err != nil {
++			return fmt.Errorf("load campaign: %w", err)
++		}
++		return do(ctx, tx, s)
++	})
++}
++
++// recipients is who gets the messages of a campaign.
++type recipients []segment.Recipient
++
++func findRecipients(ctx context.Context, db segment.Database, brief string, audience []byte, now time.Time) (recipients, error) {
++	return content.Recipients(ctx, db, brief, audience, now)
++}
++
++func (r recipients) campaign(id int64, version int32) Campaign {
++	c := Campaign{ID: id, Version: version}
++	for _, person := range r {
++		if person.Phone != "" {
++			c.BySMS++
++		}
++		if person.Email != "" {
++			c.ByEmail++
++		}
++	}
++	return c
++}
++
++func (r recipients) check(draft content.Draft) content.Check {
++	return content.CheckDraft(draft, segment.Groups(r))
++}
++
++// hash is the same only for the same people on the same channels. The numbers alone could hide that one person has
++// replaced another.
++func (r recipients) hash() []byte {
++	h := sha256.New()
++	for _, person := range r {
++		fmt.Fprintln(h, person.UserID, person.Phone != "", person.Email != "")
++	}
++	return h.Sum(nil)
++}
+diff --git a/backend/internal/campaign/progress.go b/backend/internal/campaign/progress.go
+new file mode 100644
+index 0000000..820698e
+--- /dev/null
++++ b/backend/internal/campaign/progress.go
+@@ -0,0 +1,143 @@
++package campaign
++
++import (
++	"context"
++	"fmt"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++)
++
++// Progress is how far an approved campaign is.
++type Progress struct {
++	ID       int64             `json:"id"`
++	Version  int32             `json:"version"`
++	Brief    string            `json:"brief"`
++	Started  bool              `json:"started"`
++	Channels []ChannelProgress `json:"channels"` // only those with messages, SMS first
++}
++
++// ChannelProgress has the numbers of one channel of a campaign.
++type ChannelProgress struct {
++	Channel string `json:"channel"`
++
++	// Each message counts once.
++	Waiting int `json:"waiting"`
++	Sent    int `json:"sent"`
++	Skipped int `json:"skipped"`
++	Failed  int `json:"failed"`
++	Unknown int `json:"unknown"`
++
++	RequestsPerSecond float64 `json:"requestsPerSecond"` // in the last 5 seconds
++	Repeats           int     `json:"repeats"`           // requests for a message after its first one
++	Throttled         int     `json:"throttled"`         // requests with the answer 429
++	AverageMS         float64 `json:"averageMs"`         // until an answer. 0 if there was none
++	PausedSeconds     float64 `json:"pausedSeconds"`     // for all campaigns. 0 if the channel isn't paused
++}
++
++// Latest returns the newest approved and started campaigns, and every older one that isn't finished.
++func Latest(ctx context.Context, db Database) ([]Progress, error) {
++	ctx, cancel := context.WithTimeout(ctx, timeout)
++	defer cancel()
++
++	rows, err := db.Query(ctx, `
++		WITH latest AS (
++			SELECT id, version, brief, started_at IS NOT NULL AS started FROM campaigns c
++			WHERE approved_at IS NOT NULL AND (
++				id IN (SELECT id FROM campaigns WHERE approved_at IS NOT NULL ORDER BY id DESC LIMIT 10)
++				OR id IN (SELECT campaign_id FROM messages WHERE status = 'waiting'))
++		), numbers AS (
++			SELECT m.campaign_id, m.channel,
++			       count(*) FILTER (WHERE status = 'waiting') AS waiting,
++			       count(*) FILTER (WHERE status = 'sent') AS sent,
++			       count(*) FILTER (WHERE status = 'skipped') AS skipped,
++			       count(*) FILTER (WHERE status = 'failed') AS failed,
++			       count(*) FILTER (WHERE status = 'unknown') AS unknown
++			FROM messages m JOIN latest ON latest.id = m.campaign_id GROUP BY 1, 2
++		), requests AS (
++			SELECT m.campaign_id, m.channel,
++			       count(*) FILTER (WHERE a.started_at > now() - interval '5 seconds') / 5.0 AS per_second,
++			       count(*) FILTER (WHERE a.number > 1) AS repeats,
++			       count(*) FILTER (WHERE a.result = 'throttled') AS throttled,
++			       1000 * avg(extract(epoch FROM a.finished_at - a.started_at)) FILTER (WHERE a.status_code IS NOT NULL) AS average
++			FROM messages m JOIN latest ON latest.id = m.campaign_id JOIN attempts a ON a.message_id = m.id GROUP BY 1, 2
++		)
++		SELECT l.id, l.version, l.brief, l.started, n.channel, n.waiting, n.sent, n.skipped, n.failed, n.unknown,
++		       coalesce(r.per_second, 0)::float8, coalesce(r.repeats, 0), coalesce(r.throttled, 0), coalesce(r.average, 0)::float8,
++		       greatest(0, extract(epoch FROM c.paused_until - now()))::float8
++		FROM latest l
++		JOIN numbers n ON n.campaign_id = l.id
++		JOIN channels c ON c.name = n.channel
++		LEFT JOIN requests r ON r.campaign_id = l.id AND r.channel = n.channel
++		ORDER BY l.id DESC, n.channel DESC`)
++	if err != nil {
++		return nil, fmt.Errorf("read progress: %w", err)
++	}
++	list := []Progress{} // not null in JSON
++	var p Progress
++	var c ChannelProgress
++	_, err = pgx.ForEachRow(rows, []any{&p.ID, &p.Version, &p.Brief, &p.Started, &c.Channel, &c.Waiting, &c.Sent, &c.Skipped, &c.Failed,
++		&c.Unknown, &c.RequestsPerSecond, &c.Repeats, &c.Throttled, &c.AverageMS, &c.PausedSeconds}, func() error {
++		if len(list) == 0 || list[len(list)-1].ID != p.ID {
++			list = append(list, p)
++		}
++		last := &list[len(list)-1]
++		last.Channels = append(last.Channels, c)
++		return nil
++	})
++	if err != nil {
++		return nil, fmt.Errorf("read progress: %w", err)
++	}
++	return list, nil
++}
++
++// Totals are the numbers of all started campaigns together. What is 0 is missing.
++type Totals struct {
++	Messages  map[[2]string]int64 // by channel and status
++	Requests  map[[2]string]int64 // by channel and result, without those that are still running
++	Responses map[string]Responses
++}
++
++// Responses says how long the answers on one channel took together.
++type Responses struct {
++	Count int64
++	Time  time.Duration
++}
++
++// ReadTotals counts all messages and requests.
++func ReadTotals(ctx context.Context, db Database) (Totals, error) {
++	ctx, cancel := context.WithTimeout(ctx, timeout)
++	defer cancel()
++
++	totals := Totals{map[[2]string]int64{}, map[[2]string]int64{}, map[string]Responses{}}
++	var key [2]string
++	var count, answers int64
++	var took time.Duration
++	rows, err := db.Query(ctx, "SELECT channel, status, count(*) FROM messages WHERE next_attempt_at IS NOT NULL GROUP BY 1, 2")
++	if err != nil {
++		return Totals{}, fmt.Errorf("count messages: %w", err)
++	}
++	if _, err := pgx.ForEachRow(rows, []any{&key[0], &key[1], &count}, func() error {
++		totals.Messages[key] = count
++		return nil
++	}); err != nil {
++		return Totals{}, fmt.Errorf("count messages: %w", err)
++	}
++
++	rows, err = db.Query(ctx, `
++		SELECT channel, result, count(*), count(status_code),
++		       coalesce(sum(finished_at - started_at) FILTER (WHERE status_code IS NOT NULL), '0')
++		FROM attempts JOIN messages ON id = message_id WHERE result IS NOT NULL GROUP BY 1, 2`)
++	if err != nil {
++		return Totals{}, fmt.Errorf("count requests: %w", err)
++	}
++	if _, err := pgx.ForEachRow(rows, []any{&key[0], &key[1], &count, &answers, &took}, func() error {
++		totals.Requests[key] = count
++		sum := totals.Responses[key[0]]
++		totals.Responses[key[0]] = Responses{sum.Count + answers, sum.Time + took}
++		return nil
++	}); err != nil {
++		return Totals{}, fmt.Errorf("count requests: %w", err)
++	}
++	return totals, nil
++}
+diff --git a/backend/internal/delivery/queue.go b/backend/internal/delivery/queue.go
+new file mode 100644
+index 0000000..08ad4cb
+--- /dev/null
++++ b/backend/internal/delivery/queue.go
+@@ -0,0 +1,191 @@
++package delivery
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++	"github.com/jackc/pgx/v5/pgxpool"
++)
++
++const (
++	// perSecond is how many requests all workers together send on one channel. The provider allows 100, but delays in
++	// the network can push requests closer together.
++	perSecond = 95
++
++	maxAttempts = 8 // requests for one message, whatever the reason for repeating it
++
++	queueTimeout = 5 * time.Second // for one visit to the database
++)
++
++// result is how a request ended.
++type result string
++
++const (
++	accepted    result = "accepted"
++	rejected    result = "rejected"    // repeating it would not help
++	throttled   result = "throttled"   // HTTP 429
++	failed      result = "error"       // any other answer, such as 5xx
++	unreachable result = "unreachable" // not even connected, so it was certainly not accepted
++	noAnswer    result = "no_answer"   // it may have been accepted
++)
++
++// message is one that this worker has claimed.
++type message struct {
++	ID, CampaignID int64
++	Key            string
++	Address        string
++	Subject        *string // nil for an SMS
++	Body           string
++	Attempt        int // the number of the request that comes now
++	Consent        bool
++}
++
++// queue is the part of the database that all workers share. The time always comes from the database, because the
++// clocks of computers differ.
++type queue struct {
++	db        *pgxpool.Pool
++	worker    string
++	claimTime time.Duration
++}
++
++// take claims the next message and reserves the moment to send it. That is a repeat if one is due, or else the message
++// that has been due for the longest time. Otherwise repeats would wait until a big campaign has sent everything else.
++//
++// Without a message, it returns how long to wait before asking again. That is 0 if there may be another message right
++// now, and less than 0 if nothing is due.
++//
++// Locking the channel lets only one worker at a time choose, which keeps the shared limit. The claim ends by itself,
++// so if this worker crashes, another one takes over.
++func (q queue) take(ctx context.Context, channel string) (*message, time.Duration, error) {
++	var claimed *message
++	var wait time.Duration
++	err := q.change(ctx, func(ctx context.Context, tx pgx.Tx) error {
++		if _, err := tx.Exec(ctx, "SELECT FROM channels WHERE name = $1 FOR UPDATE", channel); err != nil {
++			return fmt.Errorf("lock channel: %w", err)
++		}
++		var seconds float64
++		if err := tx.QueryRow(ctx, `
++			SELECT greatest(0, extract(epoch FROM greatest(next_request_at, paused_until) - clock_timestamp()))::float8
++			FROM channels WHERE name = $1`, channel).Scan(&seconds); err != nil {
++			return fmt.Errorf("read channel: %w", err)
++		}
++		if seconds > 0 {
++			wait = time.Duration(seconds * float64(time.Second))
++			return nil
++		}
++
++		rows, err := tx.Query(ctx, `
++			SELECT m.id, m.campaign_id, m.key::text, m.address, m.subject, m.body, m.attempts + 1,
++			       CASE m.channel WHEN 'sms' THEN u.sms_consent ELSE u.email_consent END
++			FROM messages m JOIN users u ON u.id = m.user_id
++			WHERE m.channel = $1 AND m.status = 'waiting' AND m.next_attempt_at <= statement_timestamp()
++			ORDER BY m.attempts = 0, m.next_attempt_at LIMIT 1
++			FOR UPDATE OF m SKIP LOCKED`, channel)
++		if err != nil {
++			return fmt.Errorf("find message: %w", err)
++		}
++		m, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[message])
++		if errors.Is(err, pgx.ErrNoRows) {
++			wait = -1
++			return nil
++		}
++		if err != nil {
++			return fmt.Errorf("find message: %w", err)
++		}
++		// If the last request has no result, its worker crashed or couldn't save it.
++		if _, err := tx.Exec(ctx, `
++			UPDATE attempts SET result = 'no_answer', finished_at = clock_timestamp()
++			WHERE message_id = $1 AND result IS NULL`, m.ID); err != nil {
++			return fmt.Errorf("close last attempt: %w", err)
++		}
++		switch {
++		case m.Attempt > maxAttempts:
++			return giveUp(ctx, tx, m.ID, "failed")
++		case !m.Consent:
++			return giveUp(ctx, tx, m.ID, "skipped")
++		}
++
++		// The next message may follow after the usual distance. Time that nobody used is not made up for.
++		if _, err := tx.Exec(ctx, `
++			UPDATE channels SET next_request_at = greatest(next_request_at, clock_timestamp() - $2::interval) + $2::interval
++			WHERE name = $1`, channel, time.Second/perSecond); err != nil {
++			return fmt.Errorf("reserve time: %w", err)
++		}
++		if _, err := tx.Exec(ctx, "UPDATE messages SET attempts = $2, next_attempt_at = clock_timestamp() + $3::interval WHERE id = $1",
++			m.ID, m.Attempt, q.claimTime); err != nil {
++			return fmt.Errorf("claim message: %w", err)
++		}
++		if _, err := tx.Exec(ctx, "INSERT INTO attempts (message_id, number, worker, started_at) VALUES ($1, $2, $3, clock_timestamp())",
++			m.ID, m.Attempt, q.worker); err != nil {
++			return fmt.Errorf("save attempt: %w", err)
++		}
++		claimed = &m
++		return nil
++	})
++	if err != nil {
++		return nil, 0, err
++	}
++	return claimed, wait, nil
++}
++
++// giveUp ends a message that wasn't sent. If a request may have been accepted, the status is "unknown" instead.
++func giveUp(ctx context.Context, tx pgx.Tx, id int64, status string) error {
++	if _, err := tx.Exec(ctx, `
++		UPDATE messages
++		SET status = CASE WHEN EXISTS (SELECT FROM attempts WHERE message_id = $1 AND result = 'no_answer') THEN 'unknown' ELSE $2 END
++		WHERE id = $1`, id, status); err != nil {
++		return fmt.Errorf("give up: %w", err)
++	}
++	return nil
++}
++
++// finish saves the result of a request. If the message isn't done, it is due again after the wait. After HTTP 429,
++// the whole channel waits that long.
++//
++// Waits count from now(), the start of the transaction, because that is right after the answer.
++//
++// The result can be late, after another worker has taken over. Then it only counts if the message was accepted.
++func (q queue) finish(ctx context.Context, channel string, m message, result result, statusCode int, wait time.Duration) error {
++	return q.change(ctx, func(ctx context.Context, tx pgx.Tx) error {
++		if result == throttled {
++			if _, err := tx.Exec(ctx, "UPDATE channels SET paused_until = greatest(paused_until, now() + $2::interval) WHERE name = $1",
++				channel, wait); err != nil {
++				return fmt.Errorf("pause channel: %w", err)
++			}
++		}
++		var current bool
++		if err := tx.QueryRow(ctx, "SELECT status = 'waiting' AND attempts = $2 FROM messages WHERE id = $1 FOR UPDATE", m.ID, m.Attempt).
++			Scan(&current); err != nil {
++			return fmt.Errorf("lock message: %w", err)
++		}
++		if _, err := tx.Exec(ctx, `
++			UPDATE attempts SET result = $3, status_code = nullif($4, 0), finished_at = now()
++			WHERE message_id = $1 AND number = $2`, m.ID, m.Attempt, string(result), statusCode); err != nil {
++			return fmt.Errorf("save result: %w", err)
++		}
++		switch {
++		case result == accepted:
++			if _, err := tx.Exec(ctx, "UPDATE messages SET status = 'sent' WHERE id = $1", m.ID); err != nil {
++				return fmt.Errorf("save sent message: %w", err)
++			}
++		case !current:
++		case result == rejected || m.Attempt >= maxAttempts:
++			return giveUp(ctx, tx, m.ID, "failed")
++		default:
++			if _, err := tx.Exec(ctx, "UPDATE messages SET next_attempt_at = now() + $2::interval WHERE id = $1", m.ID, wait); err != nil {
++				return fmt.Errorf("save wait: %w", err)
++			}
++		}
++		return nil
++	})
++}
++
++// change runs a transaction. It doesn't stop halfway when the worker is stopped.
++func (q queue) change(ctx context.Context, do func(context.Context, pgx.Tx) error) error {
++	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), queueTimeout)
++	defer cancel()
++	return pgx.BeginFunc(ctx, q.db, func(tx pgx.Tx) error { return do(ctx, tx) })
++}
+diff --git a/backend/internal/delivery/waits.go b/backend/internal/delivery/waits.go
+new file mode 100644
+index 0000000..c100077
+--- /dev/null
++++ b/backend/internal/delivery/waits.go
+@@ -0,0 +1,38 @@
++package delivery
++
++import (
++	"math/rand/v2"
++	"net/http"
++	"strconv"
++	"strings"
++	"time"
++)
++
++// waitAfter returns how long to wait before the next attempt: twice as long each time. Every wait is up to 20%
++// shorter or longer, so that messages that failed together don't all come back together.
++func waitAfter(attempts int, first, longest time.Duration) time.Duration {
++	wait := longest
++	if doubled := first << (attempts - 1); doubled > 0 && doubled < longest {
++		wait = doubled
++	}
++	return wait*8/10 + rand.N(wait*4/10+1)
++}
++
++// A longer pause is surely a mistake.
++const longestRetryAfter = 365 * 24 * time.Hour
++
++// parseRetryAfter reads the value of a Retry-After header, which is a number of seconds or a date. It returns false
++// if the value can't be used.
++func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
++	value = strings.TrimSpace(value)
++	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
++		wait := time.Duration(seconds) * time.Second
++		return wait, wait <= longestRetryAfter
++	}
++	date, err := http.ParseTime(value)
++	if err != nil {
++		return 0, false
++	}
++	wait := max(0, date.Sub(now))
++	return wait, wait <= longestRetryAfter
++}
+diff --git a/backend/migrations/00002_campaigns_and_messages.sql b/backend/migrations/00002_campaigns_and_messages.sql
+new file mode 100644
+index 0000000..388b8f4
+--- /dev/null
++++ b/backend/migrations/00002_campaigns_and_messages.sql
+@@ -0,0 +1,26 @@
++-- +goose Up
++CREATE TABLE campaigns (
++    id          bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++    brief       text        NOT NULL,
++    audience    jsonb       NOT NULL, -- the checked answer of the model
++    audience_at timestamptz NOT NULL, -- "the last 30 days" end here
++    sms         text        NOT NULL,
++    subject     text        NOT NULL,
++    body        text        NOT NULL,
++    version     integer     NOT NULL DEFAULT 1,
++    recipients  bytea       NOT NULL, -- a hash of who gets which channel, as the marketer saw it
++    approved_at timestamptz,
++    started_at  timestamptz CHECK (started_at IS NULL OR approved_at IS NOT NULL)
++);
++
++-- One message for each person and channel, created by the approval.
++CREATE TABLE messages (
++    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++    campaign_id bigint NOT NULL REFERENCES campaigns (id),
++    user_id     bigint NOT NULL REFERENCES users (id),
++    channel     text   NOT NULL CHECK (channel IN ('sms', 'email')),
++    address     text   NOT NULL,
++    subject     text   CHECK ((subject IS NOT NULL) = (channel = 'email')),
++    body        text   NOT NULL,
++    UNIQUE (campaign_id, user_id, channel)
++);
+diff --git a/backend/migrations/00003_delivery.sql b/backend/migrations/00003_delivery.sql
+new file mode 100644
+index 0000000..17b5247
+--- /dev/null
++++ b/backend/migrations/00003_delivery.sql
+@@ -0,0 +1,40 @@
++-- +goose Up
++ALTER TABLE messages
++    ADD key             uuid        NOT NULL DEFAULT gen_random_uuid(), -- the same for every attempt
++    ADD status          text        NOT NULL DEFAULT 'waiting'
++        CHECK (status IN ('waiting', 'sent', 'skipped', 'failed', 'unknown')),
++    ADD attempts        integer     NOT NULL DEFAULT 0,
++    ADD next_attempt_at timestamptz; -- empty until the campaign is started
++
++-- Finds the next message: repeats first, then whichever has been due for the longest time.
++CREATE INDEX ON messages (channel, (attempts = 0), next_attempt_at) WHERE status = 'waiting';
++
++-- One row for each request to the provider, written before it is sent.
++CREATE TABLE attempts (
++    message_id  bigint      NOT NULL REFERENCES messages (id),
++    number      integer     NOT NULL,
++    worker      text        NOT NULL,
++    started_at  timestamptz NOT NULL,
++    finished_at timestamptz,
++    result      text        CHECK (result IN ('accepted', 'rejected', 'throttled', 'error', 'unreachable', 'no_answer')),
++    status_code integer, -- empty without an answer
++    PRIMARY KEY (message_id, number)
++);
++
++-- Shared by all workers.
++CREATE TABLE channels (
++    name            text        PRIMARY KEY,
++    next_request_at timestamptz NOT NULL DEFAULT '-infinity',
++    paused_until    timestamptz NOT NULL DEFAULT '-infinity' -- after HTTP 429
++);
++INSERT INTO channels (name) VALUES ('sms'), ('email');
++
++-- Belongs to the mock provider. Nothing else may use it.
++CREATE TABLE provider_messages (
++    key         text        PRIMARY KEY,
++    id          uuid        NOT NULL DEFAULT gen_random_uuid(), -- what the provider calls the message
++    channel     text        NOT NULL,
++    content     bytea       NOT NULL, -- only a hash
++    accepted_at timestamptz NOT NULL DEFAULT now(),
++    repeats     integer     NOT NULL DEFAULT 0
++);
+diff --git a/backend/migrations/migrations_integration_test.go b/backend/migrations/migrations_integration_test.go
+index 40e2c57..aeb9a26 100644
+--- a/backend/migrations/migrations_integration_test.go
++++ b/backend/migrations/migrations_integration_test.go
+@@ -20,6 +20,7 @@ const (
+ 	missingValue = "23502"
+ 	unknownUser  = "23503"
+ 	failedCheck  = "23514"
++	duplicate    = "23505"
+ )
+ 
+ func TestTableRules(t *testing.T) {
+@@ -41,6 +42,13 @@ func TestTableRules(t *testing.T) {
+ 	if _, err := db.ExecContext(t.Context(), addUser+`(1, 'Test', 'Person', 'a@example.com', '1', 'Istanbul', '2026-01-01', true, true)`); err != nil {
+ 		t.Fatalf("add a user: %v", err)
+ 	}
++	const (
++		addCampaign = `INSERT INTO campaigns (brief, audience, audience_at, sms, subject, body, recipients, approved_at, started_at) VALUES ('a', '{}', now(), 'a', 'b', 'c', '', `
++		addMessage  = `INSERT INTO messages (campaign_id, user_id, channel, address, subject, body) VALUES `
++	)
++	if _, err := db.ExecContext(t.Context(), addCampaign+`NULL, NULL)`); err != nil {
++		t.Fatalf("add a campaign: %v", err)
++	}
+ 
+ 	tests := []struct {
+ 		name string
+@@ -56,6 +64,14 @@ func TestTableRules(t *testing.T) {
+ 		{"unknown kind", addEvent + `(1, 'refund', now(), 10)`, failedCheck},
+ 		{"negative amount", addEvent + `(1, 'purchase', now(), -0.01)`, failedCheck},
+ 		{"event for an unknown user", addEvent + `(999, 'purchase', now(), 10)`, unknownUser},
++		{"approved and started campaign", addCampaign + `now(), now())`, accepted},
++		{"campaign started without approval", addCampaign + `NULL, now())`, failedCheck},
++		{"SMS", addMessage + `(1, 1, 'sms', '1', NULL, 'Hi')`, accepted},
++		{"email to the same person", addMessage + `(1, 1, 'email', 'a@example.com', 'News', 'Hi')`, accepted},
++		{"second SMS to the same person", addMessage + `(1, 1, 'sms', '2', NULL, 'Hello')`, duplicate},
++		{"SMS with a subject", addMessage + `(1, 1, 'sms', '1', 'News', 'Hi')`, failedCheck},
++		{"email without a subject", addMessage + `(1, 1, 'email', 'a@example.com', NULL, 'Hi')`, failedCheck},
++		{"message on an unknown channel", addMessage + `(1, 1, 'fax', '1', NULL, 'Hi')`, failedCheck},
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {

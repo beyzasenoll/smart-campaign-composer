@@ -1,0 +1,1317 @@
+diff --git a/backend/Dockerfile b/backend/Dockerfile
+new file mode 100644
+index 0000000..ee05926
+--- /dev/null
++++ b/backend/Dockerfile
+@@ -0,0 +1,11 @@
++# One image for all Go programs. compose.yaml chooses which one to run.
++FROM golang:1.27.5-alpine AS build
++WORKDIR /src
++COPY go.mod go.sum ./
++RUN go mod download
++COPY . .
++RUN CGO_ENABLED=0 go build -o /programs/ ./cmd/...
++
++FROM alpine:3.25
++COPY --from=build /programs/ /usr/local/bin/
++USER nobody
+diff --git a/backend/cmd/api/main.go b/backend/cmd/api/main.go
+new file mode 100644
+index 0000000..c3132f7
+--- /dev/null
++++ b/backend/cmd/api/main.go
+@@ -0,0 +1,59 @@
++// Command api serves the HTTP API.
++package main
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"log/slog"
++	"net"
++	"net/http"
++	"os"
++
++	"github.com/jackc/pgx/v5/pgxpool"
++
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
++)
++
++func main() {
++	if err := run(os.Getenv); err != nil {
++		slog.Error("API stopped", "error", err)
++		os.Exit(1)
++	}
++}
++
++// run serves the API until it fails. It also starts while the database is down, because the pool
++// connects only when it's used.
++func run(getenv func(string) string) error {
++	config, err := database.ParseURL(getenv("DATABASE_URL"))
++	if err != nil {
++		return err
++	}
++	db, err := pgxpool.NewWithConfig(context.Background(), config)
++	if err != nil {
++		return database.SafeError(err)
++	}
++	defer db.Close()
++
++	ln, err := listen(getenv)
++	if err != nil {
++		return err
++	}
++	slog.Info("API started", "addr", ln.Addr().String())
++	return http.Serve(ln, api.NewHandler(db, slog.Default()))
++}
++
++// listen opens the address in API_ADDR. An empty address is an error, because Go would otherwise
++// pick a random port.
++func listen(getenv func(string) string) (net.Listener, error) {
++	addr := getenv("API_ADDR")
++	if addr == "" {
++		return nil, errors.New("API_ADDR is not set")
++	}
++	ln, err := net.Listen("tcp", addr)
++	if err != nil {
++		return nil, fmt.Errorf("open API address: %w", err)
++	}
++	return ln, nil
++}
+diff --git a/backend/cmd/api/main_test.go b/backend/cmd/api/main_test.go
+new file mode 100644
+index 0000000..4f98ff2
+--- /dev/null
++++ b/backend/cmd/api/main_test.go
+@@ -0,0 +1,135 @@
++package main
++
++import (
++	"bufio"
++	"context"
++	"net"
++	"net/http"
++	"os"
++	"os/exec"
++	"strings"
++	"testing"
++	"time"
++)
++
++// Nothing listens on port 1, so this database is always down.
++const downURL = "postgres://planted-user:planted-password@127.0.0.1:1/planted-db"
++
++// TestMain lets a test start this test program again as the real API.
++func TestMain(m *testing.M) {
++	if os.Getenv("RUN_AS_API") == "1" {
++		main()
++		os.Exit(0)
++	}
++	os.Exit(m.Run())
++}
++
++// env returns a getenv function that only knows API_ADDR.
++func env(addr string) func(string) string {
++	return func(key string) string {
++		if key == "API_ADDR" {
++			return addr
++		}
++		return ""
++	}
++}
++
++func TestProgramStartsWhileDatabaseIsDown(t *testing.T) {
++	t.Parallel()
++
++	program, err := os.Executable()
++	if err != nil {
++		t.Fatalf("find the test program: %v", err)
++	}
++	// Stopping the program also ends the reads from its log below.
++	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++	defer cancel()
++	cmd := exec.CommandContext(ctx, program)
++	// Port 0 lets the system pick a free port, which the program logs.
++	cmd.Env = append(os.Environ(), "RUN_AS_API=1", "API_ADDR=127.0.0.1:0", "DATABASE_URL="+downURL)
++	stderr, err := cmd.StderrPipe()
++	if err != nil {
++		t.Fatalf("read the log: %v", err)
++	}
++	if err := cmd.Start(); err != nil {
++		t.Fatalf("start the API: %v", err)
++	}
++	t.Cleanup(func() {
++		cmd.Process.Kill()
++		cmd.Wait()
++	})
++
++	log := bufio.NewScanner(stderr)
++	log.Scan()
++	_, addr, found := strings.Cut(log.Text(), "addr=")
++	if !found {
++		t.Fatalf("first log line = %q, want the address of the API", log.Text())
++	}
++
++	client := http.Client{Timeout: 2 * time.Second}
++	for path, want := range map[string]int{
++		"/healthz": http.StatusOK,
++		"/readyz":  http.StatusServiceUnavailable,
++	} {
++		resp, err := client.Get("http://" + addr + path)
++		if err != nil {
++			t.Fatalf("GET %s: %v", path, err)
++		}
++		resp.Body.Close()
++		if resp.StatusCode != want {
++			t.Errorf("GET %s: status = %d, want %d", path, resp.StatusCode, want)
++		}
++	}
++
++	log.Scan()
++	if !strings.Contains(log.Text(), "connection refused") {
++		t.Errorf("second log line = %q, want the reason", log.Text())
++	}
++	if strings.Contains(log.Text(), "planted") {
++		t.Errorf("log contains connection details: %q", log.Text())
++	}
++}
++
++func TestRunNeedsDatabaseURL(t *testing.T) {
++	t.Parallel()
++
++	err := run(env("127.0.0.1:0"))
++	if err == nil || err.Error() != "DATABASE_URL is not set" {
++		t.Errorf("error = %v, want DATABASE_URL is not set", err)
++	}
++}
++
++func TestListenErrors(t *testing.T) {
++	t.Parallel()
++
++	occupied, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatalf("occupy an address: %v", err)
++	}
++	t.Cleanup(func() { occupied.Close() })
++	occupiedAddr := occupied.Addr().String()
++
++	tests := []struct {
++		name    string
++		addr    string
++		wantErr string
++	}{
++		{name: "address already in use", addr: occupiedAddr, wantErr: occupiedAddr},
++		{name: "address not set", addr: "", wantErr: "API_ADDR"},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			t.Parallel()
++
++			ln, err := listen(env(tt.addr))
++			if err == nil {
++				ln.Close()
++				t.Fatalf("listen succeeded on %s, want an error", ln.Addr())
++			}
++			if !strings.Contains(err.Error(), tt.wantErr) {
++				t.Errorf("error = %q, want it to contain %q", err, tt.wantErr)
++			}
++		})
++	}
++}
+diff --git a/backend/cmd/setup/main.go b/backend/cmd/setup/main.go
+new file mode 100644
+index 0000000..0a9b9d1
+--- /dev/null
++++ b/backend/cmd/setup/main.go
+@@ -0,0 +1,75 @@
++// Command setup prepares the database and exits.
++package main
++
++import (
++	"context"
++	"fmt"
++	"log/slog"
++	"os"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++	"github.com/jackc/pgx/v5/stdlib"
++
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/seed"
++	"github.com/beyzasenoll/smart-campaign-composer/backend/migrations"
++)
++
++// setupLock is the PostgreSQL advisory lock that a running setup holds. The number is arbitrary, but
++// nothing else in this database may use it.
++const setupLock = 1
++
++func main() {
++	if err := run(context.Background(), os.Getenv); err != nil {
++		slog.Error("setup failed", "error", err)
++		os.Exit(1)
++	}
++	slog.Info("database is ready")
++}
++
++// run creates the tables in DATABASE_URL and fills them with fake customers. If another setup is
++// running, it waits for that one and then finds nothing left to do.
++func run(ctx context.Context, getenv func(string) string) error {
++	poolConfig, err := database.ParseURL(getenv("DATABASE_URL"))
++	if err != nil {
++		return err
++	}
++	return database.SafeError(prepare(ctx, poolConfig.ConnConfig))
++}
++
++func prepare(ctx context.Context, config *pgx.ConnConfig) error {
++	conn, err := pgx.ConnectConfig(ctx, config)
++	if err != nil {
++		return err
++	}
++	defer conn.Close(ctx)
++
++	// PostgreSQL releases the lock when the connection closes, even after a crash.
++	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", setupLock); err != nil {
++		return fmt.Errorf("wait for other setups: %w", err)
++	}
++	if err := createTables(ctx, config); err != nil {
++		return err
++	}
++	return addFakeCustomers(ctx, conn)
++}
++
++func createTables(ctx context.Context, config *pgx.ConnConfig) error {
++	db := stdlib.OpenDB(*config)
++	defer db.Close()
++	return migrations.Up(ctx, db)
++}
++
++func addFakeCustomers(ctx context.Context, conn *pgx.Conn) error {
++	created, err := seed.Fill(ctx, conn, time.Now())
++	if err != nil {
++		return fmt.Errorf("add fake customers: %w", err)
++	}
++	if created {
++		slog.Info("added fake customers")
++	} else {
++		slog.Info("customers already exist, nothing added")
++	}
++	return nil
++}
+diff --git a/backend/cmd/setup/main_integration_test.go b/backend/cmd/setup/main_integration_test.go
+new file mode 100644
+index 0000000..03460ec
+--- /dev/null
++++ b/backend/cmd/setup/main_integration_test.go
+@@ -0,0 +1,297 @@
++//go:build integration
++
++package main
++
++import (
++	"context"
++	"errors"
++	"os"
++	"os/exec"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++	"github.com/jackc/pgx/v5/pgconn"
++
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/testdb"
++)
++
++const (
++	firstMigration = "00001_users_and_shopping_events.sql"
++	duplicateTable = "42P07" // PostgreSQL error code
++)
++
++// TestMain lets a test start this test program again as the real setup program, because an exit code
++// can only be seen from another process.
++func TestMain(m *testing.M) {
++	if os.Getenv("RUN_AS_SETUP") == "1" {
++		main()
++		os.Exit(0)
++	}
++	os.Exit(m.Run())
++}
++
++func TestRunCreatesTables(t *testing.T) {
++	t.Parallel()
++
++	url := testdb.New(t)
++	if err := run(t.Context(), env(url)); err != nil {
++		t.Fatalf("run: %v", err)
++	}
++
++	want := []string{
++		"shopping_events.id bigint required",
++		"shopping_events.user_id bigint required",
++		"shopping_events.kind text required",
++		"shopping_events.occurred_at timestamp with time zone required",
++		"shopping_events.amount numeric required",
++		"users.id bigint required",
++		"users.first_name text required",
++		"users.last_name text required",
++		"users.email text optional",
++		"users.phone text optional",
++		"users.city text required",
++		"users.signup_date date required",
++		"users.sms_consent boolean required",
++		"users.email_consent boolean required",
++	}
++	if got := columns(t, testdb.Connect(t, url)); !slices.Equal(got, want) {
++		t.Errorf("columns:\n got %q\nwant %q", got, want)
++	}
++}
++
++func TestRunAgainChangesNothing(t *testing.T) {
++	t.Parallel()
++
++	url := testdb.New(t)
++	if err := run(t.Context(), env(url)); err != nil {
++		t.Fatalf("first run: %v", err)
++	}
++	conn := testdb.Connect(t, url)
++	if got := texts(t, conn, "SELECT count(*)::text FROM users"); !slices.Equal(got, []string{"5000"}) {
++		t.Errorf("users after the first run = %s, want 5000", got)
++	}
++	if _, err := conn.Exec(t.Context(), `
++		INSERT INTO users (id, first_name, last_name, city, signup_date, sms_consent, email_consent)
++		VALUES (1000000, 'Test', 'Person', 'Istanbul', '2026-01-01', true, false)`); err != nil {
++		t.Fatalf("add a user: %v", err)
++	}
++	if _, err := conn.Exec(t.Context(), `
++		INSERT INTO shopping_events (user_id, kind, occurred_at, amount)
++		VALUES (1000000, 'cart_add', '2026-01-02 10:00:00+00', 129.90)`); err != nil {
++		t.Fatalf("add a shopping event: %v", err)
++	}
++	const (
++		userRows   = "SELECT u::text FROM users u ORDER BY id"
++		eventRows  = "SELECT e::text FROM shopping_events e ORDER BY id"
++		migrations = "SELECT m::text FROM goose_db_version m ORDER BY id"
++	)
++	columnsBefore := columns(t, conn)
++	usersBefore := texts(t, conn, userRows)
++	eventsBefore := texts(t, conn, eventRows)
++	migrationsBefore := texts(t, conn, migrations)
++
++	if err := run(t.Context(), env(url)); err != nil {
++		t.Fatalf("second run: %v", err)
++	}
++
++	if got := columns(t, conn); !slices.Equal(got, columnsBefore) {
++		t.Errorf("columns changed:\n got %q\nwant %q", got, columnsBefore)
++	}
++	checkSameRows(t, "users", texts(t, conn, userRows), usersBefore)
++	checkSameRows(t, "shopping events", texts(t, conn, eventRows), eventsBefore)
++	if got := texts(t, conn, migrations); !slices.Equal(got, migrationsBefore) {
++		t.Errorf("migration history changed:\n got %q\nwant %q", got, migrationsBefore)
++	}
++}
++
++func TestRunAtTheSameTime(t *testing.T) {
++	t.Parallel()
++
++	tests := []struct {
++		name    string
++		prepare func(t *testing.T, databaseURL string)
++	}{
++		{"empty database", func(*testing.T, string) {}},
++		{"tables without users", func(t *testing.T, databaseURL string) {
++			config, err := pgx.ParseConfig(databaseURL)
++			if err != nil {
++				t.Fatalf("parse database URL: %v", err)
++			}
++			if err := createTables(t.Context(), config); err != nil {
++				t.Fatalf("create tables: %v", err)
++			}
++		}},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			t.Parallel()
++
++			url := testdb.New(t)
++			tt.prepare(t, url)
++
++			// A setup that never gets the lock must fail the test, not block it.
++			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
++			defer cancel()
++			errs := make(chan error)
++			const setups = 4
++			for range setups {
++				go func() { errs <- run(ctx, env(url)) }()
++			}
++			for range setups {
++				if err := <-errs; err != nil {
++					t.Errorf("run: %v", err)
++				}
++			}
++
++			conn := testdb.Connect(t, url)
++			if got := texts(t, conn, "SELECT count(*)::text FROM users"); !slices.Equal(got, []string{"5000"}) {
++				t.Errorf("users = %s, want 5000", got)
++			}
++		})
++	}
++}
++
++func TestRunNamesFailedMigration(t *testing.T) {
++	t.Parallel()
++
++	url := testdb.New(t)
++	blockFirstMigration(t, testdb.Connect(t, url))
++
++	err := run(t.Context(), env(url))
++	if err == nil {
++		t.Fatal("run succeeded, want an error")
++	}
++	if !strings.Contains(err.Error(), firstMigration) {
++		t.Errorf("error = %q, want it to name %s", err, firstMigration)
++	}
++	var pgErr *pgconn.PgError
++	if !errors.As(err, &pgErr) {
++		t.Fatalf("error = %q, want it to wrap the PostgreSQL error", err)
++	}
++	if pgErr.Code != duplicateTable {
++		t.Errorf("SQLSTATE = %s, want %s", pgErr.Code, duplicateTable)
++	}
++}
++
++func TestRunRecoversFromFailedMigration(t *testing.T) {
++	t.Parallel()
++
++	url := testdb.New(t)
++	conn := testdb.Connect(t, url)
++	blockFirstMigration(t, conn)
++
++	if err := run(t.Context(), env(url)); err == nil {
++		t.Fatal("run succeeded, want an error")
++	}
++	// The migration creates users before it reaches the table that fails.
++	if got, want := columns(t, conn), []string{"shopping_events.id integer optional"}; !slices.Equal(got, want) {
++		t.Errorf("columns after the failure:\n got %q\nwant %q", got, want)
++	}
++
++	if _, err := conn.Exec(t.Context(), "DROP TABLE shopping_events"); err != nil {
++		t.Fatalf("remove the conflicting table: %v", err)
++	}
++	if err := run(t.Context(), env(url)); err != nil {
++		t.Errorf("run after removing the cause: %v", err)
++	}
++}
++
++func TestExitCode(t *testing.T) {
++	t.Parallel()
++
++	t.Run("success", func(t *testing.T) {
++		t.Parallel()
++
++		if code, output := runProgram(t, testdb.New(t)); code != 0 {
++			t.Errorf("exit code = %d, want 0, output:\n%s", code, output)
++		}
++	})
++
++	t.Run("failed migration", func(t *testing.T) {
++		t.Parallel()
++
++		url := testdb.New(t)
++		blockFirstMigration(t, testdb.Connect(t, url))
++
++		code, output := runProgram(t, url)
++		if code != 1 {
++			t.Errorf("exit code = %d, want 1", code)
++		}
++		for _, want := range []string{firstMigration, duplicateTable} {
++			if !strings.Contains(output, want) {
++				t.Errorf("output doesn't contain %s:\n%s", want, output)
++			}
++		}
++	})
++}
++
++// blockFirstMigration creates a table that the first migration also wants to create.
++func blockFirstMigration(t *testing.T, conn *pgx.Conn) {
++	t.Helper()
++	if _, err := conn.Exec(t.Context(), "CREATE TABLE shopping_events (id integer)"); err != nil {
++		t.Fatalf("create a conflicting table: %v", err)
++	}
++}
++
++// runProgram runs setup as a separate process and returns its exit code and output.
++func runProgram(t *testing.T, databaseURL string) (int, string) {
++	t.Helper()
++
++	program, err := os.Executable()
++	if err != nil {
++		t.Fatalf("find the test program: %v", err)
++	}
++	cmd := exec.CommandContext(t.Context(), program)
++	cmd.Env = append(os.Environ(), "RUN_AS_SETUP=1", "DATABASE_URL="+databaseURL)
++	output, err := cmd.CombinedOutput()
++
++	var exitErr *exec.ExitError
++	if err != nil && !errors.As(err, &exitErr) {
++		t.Fatalf("start setup: %v", err)
++	}
++	return cmd.ProcessState.ExitCode(), string(output)
++}
++
++// checkSameRows reports only the first difference, because there are thousands of rows.
++func checkSameRows(t *testing.T, name string, got, want []string) {
++	t.Helper()
++	if len(got) != len(want) {
++		t.Errorf("%s: %d rows, want %d", name, len(got), len(want))
++		return
++	}
++	for i := range want {
++		if got[i] != want[i] {
++			t.Errorf("%s changed:\n got %s\nwant %s", name, got[i], want[i])
++			return
++		}
++	}
++}
++
++// columns describes every column of our own tables, in a fixed order.
++func columns(t *testing.T, conn *pgx.Conn) []string {
++	t.Helper()
++	return texts(t, conn, `
++		SELECT table_name || '.' || column_name || ' ' || data_type ||
++		       CASE is_nullable WHEN 'YES' THEN ' optional' ELSE ' required' END
++		FROM information_schema.columns
++		WHERE table_schema = 'public' AND table_name <> 'goose_db_version'
++		ORDER BY table_name, ordinal_position`)
++}
++
++// texts returns the rows of a query with one text column.
++func texts(t *testing.T, conn *pgx.Conn, query string) []string {
++	t.Helper()
++	rows, err := conn.Query(t.Context(), query)
++	if err != nil {
++		t.Fatalf("query: %v", err)
++	}
++	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
++	if err != nil {
++		t.Fatalf("read rows: %v", err)
++	}
++	return got
++}
+diff --git a/backend/cmd/setup/main_test.go b/backend/cmd/setup/main_test.go
+new file mode 100644
+index 0000000..b39ae10
+--- /dev/null
++++ b/backend/cmd/setup/main_test.go
+@@ -0,0 +1,50 @@
++package main
++
++import (
++	"strings"
++	"testing"
++)
++
++// env returns a getenv function that only knows DATABASE_URL.
++func env(databaseURL string) func(string) string {
++	return func(key string) string {
++		if key == "DATABASE_URL" {
++			return databaseURL
++		}
++		return ""
++	}
++}
++
++func TestRunErrors(t *testing.T) {
++	t.Parallel()
++
++	tests := []struct {
++		name        string
++		databaseURL string
++		wantErr     string
++	}{
++		{name: "URL not set", databaseURL: "", wantErr: "DATABASE_URL is not set"},
++		{name: "URL not valid", databaseURL: "postgres://planted-user:planted-password@planted-host:port/planted-db", wantErr: "DATABASE_URL is not a valid PostgreSQL URL"},
++		// Nothing listens on port 1.
++		{name: "database unreachable", databaseURL: "postgres://planted-user:planted-password@127.0.0.1:1/planted-db", wantErr: "connection refused"},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			t.Parallel()
++
++			err := run(t.Context(), env(tt.databaseURL))
++			if err == nil {
++				t.Fatal("run succeeded, want an error")
++			}
++			if !strings.Contains(err.Error(), tt.wantErr) {
++				t.Errorf("error = %q, want it to contain %q", err, tt.wantErr)
++			}
++			for _, secret := range []string{"planted", "127.0.0.1"} {
++				if strings.Contains(err.Error(), secret) {
++					t.Errorf("error contains connection details (%s): %q", secret, err)
++				}
++			}
++		})
++	}
++}
+diff --git a/backend/go.mod b/backend/go.mod
+new file mode 100644
+index 0000000..86389ff
+--- /dev/null
++++ b/backend/go.mod
+@@ -0,0 +1,18 @@
++module github.com/beyzasenoll/smart-campaign-composer/backend
++
++go 1.27.5
++
++require (
++	github.com/jackc/pgx/v5 v5.14.1
++	github.com/pressly/goose/v3 v3.30.2
++)
++
++require (
++	github.com/jackc/pgpassfile v1.0.0 // indirect
++	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
++	github.com/jackc/puddle/v2 v2.2.4 // indirect
++	github.com/mfridman/interpolate v0.2.0 // indirect
++	go.uber.org/multierr v1.11.0 // indirect
++	golang.org/x/sync v0.25.0 // indirect
++	golang.org/x/text v0.44.0 // indirect
++)
+diff --git a/backend/internal/api/api.go b/backend/internal/api/api.go
+new file mode 100644
+index 0000000..01332a9
+--- /dev/null
++++ b/backend/internal/api/api.go
+@@ -0,0 +1,52 @@
++// Package api defines the HTTP routes of the API.
++package api
++
++import (
++	"context"
++	"io"
++	"log/slog"
++	"net/http"
++	"time"
++
++	"github.com/jackc/pgx/v5/pgxpool"
++
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
++)
++
++// readyTimeout is how long /readyz waits for the database.
++const readyTimeout = time.Second
++
++// NewHandler returns the handler for all API routes.
++func NewHandler(db *pgxpool.Pool, logger *slog.Logger) http.Handler {
++	mux := http.NewServeMux()
++	mux.HandleFunc("GET /healthz", handleHealthz)
++	mux.HandleFunc("GET /readyz", handleReadyz(db, logger))
++	return mux
++}
++
++// handleHealthz reports that the process is running. It must not check the database: that is what
++// /readyz is for.
++func handleHealthz(w http.ResponseWriter, _ *http.Request) {
++	writeStatus(w, http.StatusOK, "ok")
++}
++
++// handleReadyz reports whether the API can query the database. The reason for a failure is only in
++// the log.
++func handleReadyz(db *pgxpool.Pool, logger *slog.Logger) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
++		defer cancel()
++		if err := db.Ping(ctx); err != nil {
++			logger.Error("database is not available", "reason", database.Reason(err))
++			writeStatus(w, http.StatusServiceUnavailable, "unavailable")
++			return
++		}
++		writeStatus(w, http.StatusOK, "ok")
++	}
++}
++
++func writeStatus(w http.ResponseWriter, code int, status string) {
++	w.Header().Set("Content-Type", "application/json")
++	w.WriteHeader(code)
++	io.WriteString(w, `{"status":"`+status+`"}`)
++}
+diff --git a/backend/internal/api/api_integration_test.go b/backend/internal/api/api_integration_test.go
+new file mode 100644
+index 0000000..0718f18
+--- /dev/null
++++ b/backend/internal/api/api_integration_test.go
+@@ -0,0 +1,134 @@
++//go:build integration
++
++package api_test
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/testdb"
++)
++
++func TestReadyzFollowsDatabase(t *testing.T) {
++	t.Parallel()
++
++	tests := []struct {
++		name       string
++		breakIt    func(*testdb.Proxy)
++		repair     func(*testdb.Proxy)
++		wantReason string
++	}{
++		{"stopped", (*testdb.Proxy).Refuse, (*testdb.Proxy).Accept, "connection refused"},
++		{"frozen", (*testdb.Proxy).Freeze, (*testdb.Proxy).Thaw, "no answer in time"},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			t.Parallel()
++
++			proxy, databaseURL := testdb.NewProxy(t, testdb.New(t))
++			handler, log := newHandler(t, databaseURL)
++			checkResponse(t, get(handler, "/readyz"), http.StatusOK, `{"status":"ok"}`)
++
++			tt.breakIt(proxy)
++			// One check uses the connection that is already open, the others need more than the pool
++			// has. Failed checks must not use up the pool and delay the recovery.
++			var checks sync.WaitGroup
++			for range 20 {
++				checks.Go(func() {
++					start := time.Now()
++					rec := get(handler, "/readyz")
++					if took := time.Since(start); took >= 2*time.Second {
++						t.Errorf("answer took %s, want less than 2s", took)
++					}
++					checkResponse(t, rec, http.StatusServiceUnavailable, `{"status":"unavailable"}`)
++				})
++			}
++			checks.Wait()
++			checkLog(t, log, tt.wantReason)
++
++			tt.repair(proxy)
++			checkResponse(t, get(handler, "/readyz"), http.StatusOK, `{"status":"ok"}`)
++		})
++	}
++}
++
++func TestReadyzWithWrongPassword(t *testing.T) {
++	t.Parallel()
++
++	u, err := url.Parse(testdb.New(t))
++	if err != nil {
++		t.Fatalf("parse database URL: %v", err)
++	}
++	u.User = url.UserPassword("planted-user", "planted-password")
++
++	handler, log := newHandler(t, u.String())
++	checkResponse(t, get(handler, "/readyz"), http.StatusServiceUnavailable, `{"status":"unavailable"}`)
++	checkLog(t, log, "28P01")
++}
++
++func TestHealthzAnswersWhileReadyzWaits(t *testing.T) {
++	t.Parallel()
++
++	proxy, databaseURL := testdb.NewProxy(t, testdb.New(t))
++	db := newPool(t, databaseURL)
++	t.Cleanup(proxy.Thaw) // before the pool closes, which waits for the connections to end
++	if err := db.Ping(t.Context()); err != nil {
++		t.Fatalf("open a connection: %v", err)
++	}
++	handler, _ := newHandlerForPool(db)
++	server := httptest.NewServer(handler)
++	t.Cleanup(server.Close)
++
++	client := &http.Client{Timeout: 5 * time.Second}
++	proxy.Freeze()
++	readyz := make(chan int, 1) // receives exactly one status, or 0 if the request failed
++	go func() {
++		resp, err := client.Get(server.URL + "/readyz")
++		if err != nil {
++			readyz <- 0
++			return
++		}
++		resp.Body.Close()
++		readyz <- resp.StatusCode
++	}()
++	for deadline := time.Now().Add(5 * time.Second); db.Stat().AcquiredConns() == 0; {
++		if time.Now().After(deadline) {
++			t.Fatal("/readyz never used the database")
++		}
++		time.Sleep(time.Millisecond)
++	}
++
++	start := time.Now()
++	resp, err := client.Get(server.URL + "/healthz")
++	if err != nil {
++		t.Fatalf("GET /healthz: %v", err)
++	}
++	resp.Body.Close()
++	took := time.Since(start)
++
++	select {
++	case <-readyz:
++		// Stop here, because there is no second status to read below.
++		t.Fatalf("/readyz finished before /healthz answered, which took %s", took)
++	default:
++	}
++	if resp.StatusCode != http.StatusOK {
++		t.Errorf("/healthz status = %d, want %d", resp.StatusCode, http.StatusOK)
++	}
++	if took > 200*time.Millisecond {
++		t.Errorf("/healthz took %s, want an immediate answer", took)
++	}
++	select {
++	case got := <-readyz:
++		if got != http.StatusServiceUnavailable {
++			t.Errorf("/readyz status = %d, want %d", got, http.StatusServiceUnavailable)
++		}
++	case <-time.After(5 * time.Second):
++		t.Error("/readyz didn't answer within 5s")
++	}
++}
+diff --git a/backend/internal/api/api_test.go b/backend/internal/api/api_test.go
+new file mode 100644
+index 0000000..8585803
+--- /dev/null
++++ b/backend/internal/api/api_test.go
+@@ -0,0 +1,114 @@
++package api_test
++
++import (
++	"bytes"
++	"log/slog"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++
++	"github.com/jackc/pgx/v5/pgxpool"
++
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
++)
++
++// Nothing listens on port 1, so this database is always down.
++const downURL = "postgres://planted-user:planted-password@127.0.0.1:1/planted-db"
++
++func TestHealthzWhileDatabaseIsDown(t *testing.T) {
++	t.Parallel()
++
++	handler, _ := newHandler(t, downURL)
++	checkResponse(t, get(handler, "/healthz"), http.StatusOK, `{"status":"ok"}`)
++}
++
++func TestReadyzWhileDatabaseIsDown(t *testing.T) {
++	t.Parallel()
++
++	handler, log := newHandler(t, downURL)
++	checkResponse(t, get(handler, "/readyz"), http.StatusServiceUnavailable, `{"status":"unavailable"}`)
++	checkLog(t, log, "connection refused")
++}
++
++func TestUnsupportedRequests(t *testing.T) {
++	t.Parallel()
++
++	tests := []struct {
++		name   string
++		method string
++		path   string
++		want   int
++	}{
++		{name: "writing to healthz", method: http.MethodPost, path: "/healthz", want: http.StatusMethodNotAllowed},
++		{name: "writing to readyz", method: http.MethodPost, path: "/readyz", want: http.StatusMethodNotAllowed},
++		{name: "unknown address", method: http.MethodGet, path: "/unknown", want: http.StatusNotFound},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			t.Parallel()
++
++			handler, _ := newHandler(t, downURL)
++			rec := httptest.NewRecorder()
++			handler.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
++
++			if rec.Code != tt.want {
++				t.Errorf("%s %s: status = %d, want %d", tt.method, tt.path, rec.Code, tt.want)
++			}
++		})
++	}
++}
++
++// newHandler returns the API's handler for a database, and its log.
++func newHandler(t *testing.T, databaseURL string) (http.Handler, *bytes.Buffer) {
++	t.Helper()
++	return newHandlerForPool(newPool(t, databaseURL))
++}
++
++func newHandlerForPool(db *pgxpool.Pool) (http.Handler, *bytes.Buffer) {
++	var log bytes.Buffer
++	return api.NewHandler(db, slog.New(slog.NewTextHandler(&log, nil))), &log
++}
++
++func newPool(t *testing.T, databaseURL string) *pgxpool.Pool {
++	t.Helper()
++	db, err := pgxpool.New(t.Context(), databaseURL)
++	if err != nil {
++		t.Fatalf("create connection pool: %v", err)
++	}
++	t.Cleanup(db.Close)
++	return db
++}
++
++func get(handler http.Handler, path string) *httptest.ResponseRecorder {
++	rec := httptest.NewRecorder()
++	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
++	return rec
++}
++
++func checkResponse(t *testing.T, rec *httptest.ResponseRecorder, wantStatus int, wantBody string) {
++	t.Helper()
++	if rec.Code != wantStatus {
++		t.Errorf("status = %d, want %d", rec.Code, wantStatus)
++	}
++	if got, want := rec.Header().Get("Content-Type"), "application/json"; got != want {
++		t.Errorf("Content-Type = %q, want %q", got, want)
++	}
++	if got := strings.TrimSpace(rec.Body.String()); got != wantBody {
++		t.Errorf("body = %q, want %q", got, wantBody)
++	}
++}
++
++// checkLog checks that the log gives the reason but no connection details.
++func checkLog(t *testing.T, log *bytes.Buffer, reason string) {
++	t.Helper()
++	if !strings.Contains(log.String(), reason) {
++		t.Errorf("log = %q, want it to contain %q", log, reason)
++	}
++	for _, secret := range []string{"planted", "127.0.0.1"} {
++		if strings.Contains(log.String(), secret) {
++			t.Errorf("log contains connection details (%s): %q", secret, log)
++		}
++	}
++}
+diff --git a/backend/internal/database/database.go b/backend/internal/database/database.go
+new file mode 100644
+index 0000000..9c2eca1
+--- /dev/null
++++ b/backend/internal/database/database.go
+@@ -0,0 +1,58 @@
++// Package database reads the database address and describes connection problems without revealing
++// it. The errors from pgx name the user, database and address, and don't always hide the password.
++package database
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"syscall"
++
++	"github.com/jackc/pgx/v5/pgconn"
++	"github.com/jackc/pgx/v5/pgxpool"
++)
++
++// ParseURL reads the value of DATABASE_URL.
++func ParseURL(url string) (*pgxpool.Config, error) {
++	if url == "" {
++		return nil, errors.New("DATABASE_URL is not set")
++	}
++	config, err := pgxpool.ParseConfig(url)
++	if err != nil {
++		return nil, errors.New("DATABASE_URL is not a valid PostgreSQL URL")
++	}
++	return config, nil
++}
++
++// Reason describes why the database can't be used, without connection details.
++func Reason(err error) string {
++	if errors.Is(err, context.DeadlineExceeded) {
++		return "no answer in time"
++	}
++	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
++		// The message can contain the user or the database, the code can't.
++		return fmt.Sprintf("PostgreSQL error (SQLSTATE %s)", pgErr.Code)
++	}
++	if _, ok := errors.AsType[*net.DNSError](err); ok {
++		return "host name not found"
++	}
++	if errno, ok := errors.AsType[syscall.Errno](err); ok {
++		return errno.Error() // such as "connection refused"
++	}
++	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
++		return "connection closed"
++	}
++	return "connection failed"
++}
++
++// SafeError hides connection details in connection errors and returns other errors unchanged.
++func SafeError(err error) error {
++	_, connecting := errors.AsType[*pgconn.ConnectError](err)
++	_, connected := errors.AsType[*net.OpError](err)
++	if connecting || connected {
++		return fmt.Errorf("connect to the database: %s", Reason(err))
++	}
++	return err
++}
+diff --git a/backend/internal/database/database_test.go b/backend/internal/database/database_test.go
+new file mode 100644
+index 0000000..5f19557
+--- /dev/null
++++ b/backend/internal/database/database_test.go
+@@ -0,0 +1,93 @@
++package database_test
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"strings"
++	"syscall"
++	"testing"
++
++	"github.com/jackc/pgx/v5"
++	"github.com/jackc/pgx/v5/pgconn"
++
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
++)
++
++func TestParseURL(t *testing.T) {
++	t.Parallel()
++
++	if _, err := database.ParseURL("postgres://app:secret@localhost:5432/app"); err != nil {
++		t.Errorf("valid URL: %v", err)
++	}
++
++	tests := []struct {
++		name string
++		url  string
++		want string
++	}{
++		{"not set", "", "DATABASE_URL is not set"},
++		{"not valid", "postgres://planted-user:planted-password@planted-host:port/planted-db", "DATABASE_URL is not a valid PostgreSQL URL"},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			t.Parallel()
++
++			_, err := database.ParseURL(tt.url)
++			if err == nil || err.Error() != tt.want {
++				t.Errorf("error = %v, want %s", err, tt.want)
++			}
++		})
++	}
++}
++
++func TestReason(t *testing.T) {
++	t.Parallel()
++
++	// Nothing listens on port 1.
++	_, refused := pgx.Connect(t.Context(), "postgres://planted-user:planted-password@127.0.0.1:1/planted-db")
++	address := &net.TCPAddr{IP: net.IPv4(10, 0, 0, 7), Port: 5432}
++
++	tests := []struct {
++		name string
++		err  error
++		want string
++	}{
++		{"refused", refused, "connection refused"},
++		{"no answer", fmt.Errorf("planted-host: %w", context.DeadlineExceeded), "no answer in time"},
++		{"unknown host", &net.DNSError{Err: "no such host", Name: "planted-host"}, "host name not found"},
++		{"login refused", &pgconn.PgError{Code: "28P01", Message: `password authentication failed for user "planted-user"`}, "PostgreSQL error (SQLSTATE 28P01)"},
++		{"connection lost", &net.OpError{Op: "read", Addr: address, Err: syscall.ECONNRESET}, "connection reset by peer"},
++		{"connection closed", fmt.Errorf("planted-host: %w", io.ErrUnexpectedEOF), "connection closed"},
++		{"anything else", errors.New("planted-host is broken"), "connection failed"},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			t.Parallel()
++
++			if got := database.Reason(tt.err); got != tt.want {
++				t.Errorf("reason = %q, want %q", got, tt.want)
++			}
++		})
++	}
++}
++
++func TestSafeError(t *testing.T) {
++	t.Parallel()
++
++	_, refused := pgx.Connect(t.Context(), "postgres://planted-user:planted-password@127.0.0.1:1/planted-db")
++	got := database.SafeError(fmt.Errorf("apply migrations: %w", refused)).Error()
++	if want := "connect to the database: connection refused"; got != want {
++		t.Errorf("connection error = %q, want %q", got, want)
++	}
++
++	migration := fmt.Errorf("apply migration 1.sql: %w", &pgconn.PgError{Code: "42P07"})
++	if got := database.SafeError(migration); got != migration {
++		t.Errorf("other error = %v, want it unchanged", got)
++	}
++	if strings.Contains(got, "planted") {
++		t.Errorf("connection details in %q", got)
++	}
++}
+diff --git a/backend/migrations/00001_users_and_shopping_events.sql b/backend/migrations/00001_users_and_shopping_events.sql
+new file mode 100644
+index 0000000..390e009
+--- /dev/null
++++ b/backend/migrations/00001_users_and_shopping_events.sql
+@@ -0,0 +1,23 @@
++-- +goose Up
++CREATE TABLE users (
++    id            bigint  PRIMARY KEY,
++    first_name    text    NOT NULL,
++    last_name     text    NOT NULL,
++    email         text,
++    phone         text,
++    city          text    NOT NULL,
++    signup_date   date    NOT NULL,
++    sms_consent   boolean NOT NULL,
++    email_consent boolean NOT NULL
++);
++
++CREATE TABLE shopping_events (
++    id          bigint        GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
++    user_id     bigint        NOT NULL REFERENCES users (id),
++    kind        text          NOT NULL CHECK (kind IN ('cart_add', 'purchase')),
++    occurred_at timestamptz   NOT NULL,
++    amount      numeric(10,2) NOT NULL CHECK (amount >= 0) -- in lira
++);
++
++-- Finds a person's latest cart addition or purchase.
++CREATE INDEX ON shopping_events (user_id, kind, occurred_at);
+diff --git a/backend/migrations/migrations.go b/backend/migrations/migrations.go
+new file mode 100644
+index 0000000..5bfb786
+--- /dev/null
++++ b/backend/migrations/migrations.go
+@@ -0,0 +1,31 @@
++// Package migrations holds the database schema as SQL files and applies them.
++package migrations
++
++import (
++	"context"
++	"database/sql"
++	"embed"
++	"errors"
++	"fmt"
++
++	"github.com/pressly/goose/v3"
++)
++
++//go:embed *.sql
++var files embed.FS
++
++// Up applies every migration the database doesn't have yet. It stops at the first one that fails and
++// names its file in the error.
++func Up(ctx context.Context, db *sql.DB) error {
++	provider, err := goose.NewProvider(goose.DialectPostgres, db, files)
++	if err != nil {
++		return fmt.Errorf("load migrations: %w", err)
++	}
++	if _, err := provider.Up(ctx); err != nil {
++		if failure, ok := errors.AsType[*goose.PartialError](err); ok {
++			return fmt.Errorf("apply migration %s: %w", failure.Failed.Source.Path, failure.Err)
++		}
++		return fmt.Errorf("apply migrations: %w", err)
++	}
++	return nil
++}
+diff --git a/backend/migrations/migrations_integration_test.go b/backend/migrations/migrations_integration_test.go
+new file mode 100644
+index 0000000..40e2c57
+--- /dev/null
++++ b/backend/migrations/migrations_integration_test.go
+@@ -0,0 +1,77 @@
++//go:build integration
++
++package migrations_test
++
++import (
++	"database/sql"
++	"errors"
++	"testing"
++
++	"github.com/jackc/pgx/v5/pgconn"
++	_ "github.com/jackc/pgx/v5/stdlib"
++
++	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/testdb"
++	"github.com/beyzasenoll/smart-campaign-composer/backend/migrations"
++)
++
++// PostgreSQL error codes.
++const (
++	accepted     = ""
++	missingValue = "23502"
++	unknownUser  = "23503"
++	failedCheck  = "23514"
++)
++
++func TestTableRules(t *testing.T) {
++	t.Parallel()
++
++	db, err := sql.Open("pgx", testdb.New(t))
++	if err != nil {
++		t.Fatalf("open database: %v", err)
++	}
++	t.Cleanup(func() { db.Close() })
++	if err := migrations.Up(t.Context(), db); err != nil {
++		t.Fatalf("apply migrations: %v", err)
++	}
++
++	const (
++		addUser  = `INSERT INTO users (id, first_name, last_name, email, phone, city, signup_date, sms_consent, email_consent) VALUES `
++		addEvent = `INSERT INTO shopping_events (user_id, kind, occurred_at, amount) VALUES `
++	)
++	if _, err := db.ExecContext(t.Context(), addUser+`(1, 'Test', 'Person', 'a@example.com', '1', 'Istanbul', '2026-01-01', true, true)`); err != nil {
++		t.Fatalf("add a user: %v", err)
++	}
++
++	tests := []struct {
++		name string
++		sql  string
++		want string
++	}{
++		{"user without email and phone", addUser + `(2, 'Test', 'Person', NULL, NULL, 'Istanbul', '2026-01-01', true, true)`, accepted},
++		{"user without city", addUser + `(3, 'Test', 'Person', NULL, NULL, NULL, '2026-01-01', true, true)`, missingValue},
++		{"user without SMS consent value", addUser + `(4, 'Test', 'Person', NULL, NULL, 'Istanbul', '2026-01-01', NULL, true)`, missingValue},
++		{"user without email consent value", addUser + `(5, 'Test', 'Person', NULL, NULL, 'Istanbul', '2026-01-01', true, NULL)`, missingValue},
++		{"cart addition", addEvent + `(1, 'cart_add', now(), 129.90)`, accepted},
++		{"purchase", addEvent + `(1, 'purchase', now(), 0)`, accepted},
++		{"unknown kind", addEvent + `(1, 'refund', now(), 10)`, failedCheck},
++		{"negative amount", addEvent + `(1, 'purchase', now(), -0.01)`, failedCheck},
++		{"event for an unknown user", addEvent + `(999, 'purchase', now(), 10)`, unknownUser},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			_, err := db.ExecContext(t.Context(), tt.sql)
++
++			var pgErr *pgconn.PgError
++			if err != nil && !errors.As(err, &pgErr) {
++				t.Fatalf("unexpected error: %v", err)
++			}
++			got := accepted
++			if pgErr != nil {
++				got = pgErr.Code
++			}
++			if got != tt.want {
++				t.Errorf("error code = %q, want %q", got, tt.want)
++			}
++		})
++	}
++}
