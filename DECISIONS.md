@@ -176,7 +176,7 @@ libraries need a reason and the user's agreement.
 **Date:** 2026-12-27
 
 **Context:** Audience rules ask questions such as "added to the cart in the last 30 days and hasn't
-bought since". What "without buying" means is still open, see A-5 in `assumptions.md`.
+bought since". What "without buying" means is explained in A-5 in `assumptions.md`.
 
 **Decision:**
 - **Users** have a first name, last name, email, phone, city, signup date, and a yes/no consent for
@@ -359,3 +359,149 @@ runs in tests, on our own files.
   reach ports published on `127.0.0.1`, and with some network settings also ports that aren't
   published ([Docker: port publishing](https://docs.docker.com/engine/network/port-publishing/),
   [Docker 28 changes](https://www.docker.com/blog/docker-engine-28-hardening-container-networking-by-default/)).
+
+## D-15: The model fills in a small rule format, and our code builds the SQL
+
+**Date:** 2026-12-27
+
+**Context:** Claude has to describe an audience in a way we can check completely. SQL written by the
+model must never run.
+
+**Decision**
+- A rule is a flat list of conditions, each with a field, an operator and its values. All of them must
+  be true.
+
+  ```json
+  {"conditions": [
+    {"field": "city", "operator": "in", "cities": ["Istanbul"]},
+    {"field": "last_cart_add", "operator": "within_days", "days": 30},
+    {"field": "last_purchase", "operator": "not_since_last_cart_add"}
+  ]}
+  ```
+- These are all the conditions:
+
+  | Field | Operators | Values |
+  |---|---|---|
+  | `city` | `in`, `not_in` | `cities` |
+  | `signup` | `within_days`, `more_than_days_ago` | `days` |
+  | `last_cart_add` | `within_days` | `days` |
+  | `last_purchase` | `within_days`, `not_within_days` | `days` |
+  | `last_purchase` | `never`, `not_since_last_cart_add` | none |
+  | `total_spent` | `at_least`, `at_most` | `amount` in lira, `days` |
+- One function turns JSON into a rule and rejects everything it doesn't know. Other packages can't
+  build a usable rule in another way, so an unchecked one can't reach the database by accident.
+- One invalid condition rejects the whole rule, because leaving it out would find more people. The error
+  lists every problem at once, because the model gets only one more try.
+- We read the JSON with `encoding/json/v2`, which is part of Go. The older `encoding/json` accepts
+  `"FIELD"` for `"field"`, and uses the last value when a key appears twice.
+- Amounts are kept as whole kuruş in an `int64`, never as floating-point numbers, which can't hold
+  499.90 exactly. An amount can be at most 1,000,000,000 lira. That is far more than anyone spends, so a
+  larger number is a mistake. It also stays far below the largest `int64`, so turning lira into kuruş
+  can't overflow. Plain digits are required, because JSON also allows `1e400`.
+- Each allowed pair of field and operator has one fixed piece of SQL, written by us, in the same table
+  that lists its values. Nothing from the model becomes part of the SQL: field and operator only select
+  a piece, and values are passed as parameters, which PostgreSQL receives separately. Tests prove this
+  with SQL as a city name, without relying on the check of the city.
+- The current time comes from Go as a parameter, so every condition uses the same moment and tests can
+  choose it. Signups are compared in UTC, whatever the time zone of the database session.
+- The check for consent and contact details isn't part of the rule. The backend always adds it.
+- "Everyone", "we can't filter by this" and "no audience named" are separate answers next to the rule,
+  so an empty list never means everyone. Every answer names its type, and a value that belongs to
+  another type makes it invalid:
+
+  ```json
+  {"answer": "rule", "rule": {"conditions": [ … ]}}
+  {"answer": "everyone"}
+  {"answer": "unsupported", "parts": ["women over 40"]}
+  {"answer": "no_audience"}
+  ```
+- An unsupported part doesn't have to appear in the brief word for word, because a model may shorten it.
+
+**Alternatives**
+- **SQL from the model, checked by us:** more flexible, but checking SQL reliably is very hard.
+- **One key for each answer, such as `{"everyone": true}`:** shorter, but allows `{"everyone": false}`.
+- **Nested groups with "and" and "or":** can express more briefs, but is harder to check and to explain
+  on the page. A city condition can list several cities, which covers the most common "or".
+- **A query builder library:** saves little with about ten fixed pieces of SQL, and adds a dependency.
+- **Showing an audience with a warning when a part can't be filtered:** more convenient, but easy to
+  overlook, and the message would reach too many people.
+
+**Cost**
+- A brief that needs "or" between different conditions can't be expressed.
+- The checks prove that a rule is safe, not that it is what the marketer meant. The page therefore
+  shows it in plain words, and Claude's rules need evals.
+
+## D-16: A mock model that recognizes key phrases, before the real Claude API
+
+**Date:** 2026-12-27
+
+**Decision**
+- This milestone builds the rule, the query and the page with a mock. The real API, its prompt, the
+  default model and the evals come right after.
+- The mock looks for English key phrases, cities and numbers, so a changed brief gives a changed
+  audience. It also knows the Turkish wording of the example brief, but no other Turkish.
+- The mock has to account for every word. If one is left that it doesn't know, it gives no rule and
+  names it. So it can never ignore part of a brief, which A-12 in `assumptions.md` forbids. Few words are
+  ignored everywhere. "But" isn't one of them: "everyone but those in Istanbul" would select Istanbul.
+- When a brief can mean two audiences, the mock refuses it instead of guessing. "But" is understood only
+  where it can't mean "except", and a city to include can't follow one to exclude.
+- After an invalid answer, the model is asked once more, with its answer and the reason. After a second
+  one, the marketer sees an error.
+- The marketer waits at most 30 seconds for both attempts and the database together. A limit for each
+  attempt would cut off a slow first answer for no reason. A model has to stop when it is canceled,
+  because Go can't stop it from outside.
+- When the model fails, we don't ask again. A client for the real API can repeat such requests itself.
+- Errors contain neither the brief nor the answer, because they are logged. The model's own error can
+  quote the brief or an API key, so it isn't passed on. Instead, there are three fixed errors: failed, no
+  answer in time, and invalid twice. The client for the real API can log safe details itself, such as the
+  status code and the request number.
+- If the brief names a city from our data and the audience ignores it, the answer is invalid. "Everyone"
+  for a brief about customers in Istanbul would reach about three times as many people. The model gets
+  its second attempt with this reason, and then the marketer sees an error. AC-21 in
+  `docs/specs/02-audience-rules.md` describes the check.
+- Our code can't check whether an answer fits the rest of the brief. The page therefore shows the audience
+  in plain words with its size, a person has to approve it, and Claude's answers need evals.
+- Tests that need bad or slow answers use their own fake model. No special words in a brief trigger
+  errors.
+
+**Alternatives**
+- **Claude first:** shows the hardest part earlier, but rule errors and prompt errors would be hard to
+  tell apart, and tests need the mock anyway.
+- **A list of unsupported topics, such as age:** accepts more wordings, but silently ignores everything
+  that isn't on the list. "Left-handed people in Istanbul" would give everyone in Istanbul.
+- **Fixed answers for a few briefs:** simpler, but any other brief would fail or get a wrong audience.
+- **Only a warning when a city is ignored:** never stops a correct answer, but is easy to overlook.
+- **A second model that checks the first:** could notice more, but costs time and money, and can be wrong
+  too. Consider it if the evals show that we need it.
+- **No second attempt, or more than one:** without one, a single slip stops the marketer. With more,
+  the wait grows for little gain.
+
+**Cost:** "Tell everyone about our new shop in Istanbul" gives an error, although everyone is right. The
+marketer has to leave out the city. We have to look at this again when the brief also shapes the message.
+The log doesn't show what was wrong with an answer.
+
+The mock refuses some briefs that are fine, because it doesn't know a harmless word in them.
+It then names the word, and the page says that a mock is in use. Refusing too much is safer than
+messaging too many people. The mock also doesn't understand what a city refers to: "a discount in
+Istanbul" selects people in Istanbul. The page shows the rule in words, so the marketer can notice it.
+
+## D-17: One request for the audience, described in words by the backend
+
+**Date:** 2027-01-01
+
+**Decision**
+- `POST /api/audience` takes a brief and returns the audience, or what is missing. Nothing is saved yet.
+- The backend turns each condition into words. They stand next to its SQL, so a new condition can't be
+  added without thinking about both.
+- Errors have a fixed code, such as `database_unavailable`. The page has the title and the advice for each.
+- The page waits at most 35 seconds, a little longer than the API needs at most. When the marketer changes
+  the brief, the running request is canceled and its result disappears.
+- The note about the mock is fixed text. It becomes an answer of the API when there is a second model.
+
+**Alternatives**
+- **The page turns the rule into words:** keeps all text in one place, but the page would have to know
+  every condition, and could describe one differently from what the SQL does.
+- **Streaming the result:** the answer is short, so there is nothing to show early. Drafts will use
+  streaming (D-4).
+
+**Cost:** Translating the page would also mean changing the backend.

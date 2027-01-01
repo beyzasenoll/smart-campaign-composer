@@ -1,0 +1,246 @@
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import AudienceFinder from './AudienceFinder.vue'
+
+const numbers = { matching: 1496, reachable: 416, bySms: 279, byEmail: 320 }
+const rule = {
+  answer: 'rule',
+  conditions: ['live in Istanbul', "haven't bought anything since they last added something to their cart"],
+  audience: numbers,
+}
+const noNumbers = { matching: 0, reachable: 0, bySms: 0, byEmail: 0 }
+
+const fetchMock = vi.fn()
+let page: VueWrapper
+
+beforeEach(() => {
+  fetchMock.mockReset()
+  vi.stubGlobal('fetch', fetchMock)
+  page = mount(AudienceFinder)
+})
+
+afterEach(() => {
+  page.unmount()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+test('sends the brief to the API', async () => {
+  fetchMock.mockImplementation(() => answer(200, rule))
+  await send('Remind "everyone"')
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  const [url, options] = fetchMock.mock.calls[0]!
+  expect(url).toBe('/api/audience')
+  expect(options.method).toBe('POST')
+  expect(JSON.parse(options.body)).toEqual({ brief: 'Remind "everyone"' })
+})
+
+describe('shows the audience', () => {
+  test('with all conditions and four separate numbers', async () => {
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await send()
+    expect(page.findAll('.conditions li').map((line) => line.text())).toEqual(rule.conditions)
+    expect(shownNumbers()).toEqual({ 'People who match': '1,496', 'Can be reached': '416', 'By SMS': '279', 'By email': '320' })
+    expect(result()).not.toMatch(/nobody|everyone/i)
+  })
+
+  test('and says clearly when it is everyone', async () => {
+    fetchMock.mockImplementation(() => answer(200, { answer: 'everyone', audience: numbers }))
+    await send()
+    expect(result()).toContain('Everyone: all customers')
+    expect(shownNumbers()['People who match']).toBe('1,496')
+  })
+
+  test('with a note when nobody matches', async () => {
+    fetchMock.mockImplementation(() => answer(200, { ...rule, audience: noNumbers }))
+    await send()
+    expect(shownNumbers()['People who match']).toBe('0')
+    expect(result()).toContain('Nobody matches')
+    expect(result()).not.toContain('none of them can be reached')
+  })
+
+  test('with a note when nobody can be reached', async () => {
+    fetchMock.mockImplementation(() => answer(200, { ...rule, audience: { ...noNumbers, matching: 12 } }))
+    await send()
+    expect(shownNumbers()['People who match']).toBe('12')
+    expect(result()).toContain('none of them can be reached')
+    expect(result()).not.toContain('Nobody matches')
+  })
+})
+
+describe('without an audience, shows no numbers and helps', () => {
+  test('when we cannot filter by a part', async () => {
+    fetchMock.mockImplementation(() =>
+      answer(200, { answer: 'unsupported', parts: ['women', '<b>over 40</b>'], cities: ['Ankara', 'Istanbul'] }),
+    )
+    await send()
+    expect(page.findAll('.parts li').map((part) => part.text())).toEqual(['women', '<b>over 40</b>'])
+    expect(page.find('.parts b').exists()).toBe(false)
+    for (const possible of ['Ankara, Istanbul', 'signed up', 'cart', 'bought', 'spent', '365 days']) {
+      expect(result()).toContain(possible)
+    }
+    expectNoNumbers()
+  })
+
+  test('when the brief names no audience', async () => {
+    fetchMock.mockImplementation(() => answer(200, { answer: 'no_audience' }))
+    await send()
+    expect(result()).toContain("doesn't say who should get the message")
+    expect(page.findAll('.examples li').length).toBeGreaterThanOrEqual(2)
+    expectNoNumbers()
+  })
+
+  test.each([
+    ['the model fails', () => answer(502, { error: 'model_failed' }), "The model didn't answer", 'Try again'],
+    ['the model answers nonsense', () => answer(502, { error: 'invalid_answer' }), 'no usable answer', 'simpler words'],
+    ['the database is down', () => answer(503, { error: 'database_unavailable' }), 'customer data', 'Try again'],
+    ['the brief is too long', () => answer(400, { error: 'brief_too_long' }), 'too long', '2,000 characters'],
+    ['the brief is empty', () => answer(400, { error: 'brief_empty' }), 'empty', 'Write who'],
+    ['the API refuses the request', () => answer(400, { error: 'invalid_request' }), "couldn't read", 'Reload'],
+    ['there is no connection', () => Promise.reject(new TypeError('Failed to fetch')), "can't be reached", 'Try again'],
+    ['the web server reports an error', () => html(502), "can't be reached", 'Try again'],
+    ['another page answers', () => html(200), "can't be reached", 'Try again'],
+    ['the error is unknown', () => answer(500, { error: 'new_error' }), "can't be reached", 'Try again'],
+    ['the answer is unknown', () => answer(200, { answer: 'maybe' }), "can't be reached", 'Try again'],
+  ])('when %s', async (_name, reply, problem, advice) => {
+    fetchMock.mockImplementation(reply)
+    await send()
+    expect(result()).toContain(problem)
+    expect(result()).toContain(advice)
+    expectNoNumbers()
+  })
+
+  test('when there is no answer after 35 seconds', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockImplementation(noAnswer)
+    await send()
+    await vi.advanceTimersByTimeAsync(34_999)
+    expect(result()).toContain('Finding')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(result()).toContain("can't be reached")
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('while waiting', () => {
+  test('shows that it is working and sends nothing twice', async () => {
+    fetchMock.mockImplementation(noAnswer)
+    await send()
+    expect(result()).toContain('Finding')
+    expect(button().disabled).toBe(true)
+    await page.find('form').trigger('submit')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('cancels when the brief changes, and ignores a late answer', async () => {
+    let reply = (_response: Response) => {}
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (reply = resolve)))
+    await send('first')
+    await page.find('textarea').setValue('second')
+    expect(signal(0).aborted).toBe(true)
+    expect(result()).toBe('')
+
+    reply(await answer(200, rule))
+    await flushPromises()
+    expect(result()).toBe('')
+    expect(button().disabled).toBe(false)
+  })
+
+  test('keeps waiting for the second brief when the first answer is late', async () => {
+    const replies: ((response: Response) => void)[] = []
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => replies.push(resolve)))
+    await send('first')
+    await send('second')
+    replies[0]!(await answer(200, rule))
+    await flushPromises()
+    expect(result()).toContain('Finding')
+    replies[1]!(await answer(200, { answer: 'no_audience' }))
+    await flushPromises()
+    expect(result()).toContain("doesn't say who")
+  })
+
+  test('cancels when it is removed from the page', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockImplementation(noAnswer)
+    await send()
+    page.unmount()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(signal(0).aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+test('removes the old result when the brief changes, and can send again', async () => {
+  fetchMock.mockImplementation(() => answer(200, rule))
+  await send('first')
+  expect(result()).not.toBe('')
+  await page.find('textarea').setValue('second')
+  expect(result()).toBe('')
+  await send('second')
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(shownNumbers()['People who match']).toBe('1,496')
+})
+
+test.each([
+  ['nothing', '', true],
+  ['only spaces', ' \n ', true],
+  ['one character', 'a', false],
+  ['2,000 characters', 'ş'.repeat(2000), false],
+  ['2,000 emojis', '🙂'.repeat(2000), false],
+  ['2,001 characters', 'a'.repeat(2001), true],
+])('with %s, sending is impossible: %s', async (_name, brief, impossible) => {
+  await page.find('textarea').setValue(brief)
+  expect(button().disabled).toBe(impossible)
+  await page.find('form').trigger('submit')
+  expect(fetchMock).toHaveBeenCalledTimes(impossible ? 0 : 1)
+  expect(page.text()).toContain(`${[...brief].length.toLocaleString('en-US')} / 2,000`)
+})
+
+test('says that a mock model is in use', () => {
+  expect(page.text()).toMatch(/mock model/i)
+  expect(page.text()).toMatch(/only simple wording/i)
+})
+
+async function send(brief = 'Remind customers in Istanbul.') {
+  await page.find('textarea').setValue(brief)
+  await page.find('form').trigger('submit')
+  await flushPromises()
+}
+
+/** Everything that appears after sending. */
+function result() {
+  return page.find('[aria-live]').text()
+}
+
+function shownNumbers() {
+  const names = page.findAll('dt').map((name) => name.text())
+  const values = page.findAll('dd').map((value) => value.text())
+  return Object.fromEntries(names.map((name, i) => [name, values[i]]))
+}
+
+function expectNoNumbers() {
+  expect(page.find('dl').exists()).toBe(false)
+}
+
+function button() {
+  return page.find('button').element
+}
+
+function signal(call: number): AbortSignal {
+  return fetchMock.mock.calls[call]![1].signal
+}
+
+// Like a real request that gets no answer, it ends only when it's canceled.
+function noAnswer(_url: string, options: RequestInit) {
+  return new Promise<never>((_resolve, reject) => {
+    options.signal!.addEventListener('abort', () => reject(options.signal!.reason))
+  })
+}
+
+function answer(status: number, body: unknown) {
+  return Promise.resolve(new Response(JSON.stringify(body), { status }))
+}
+
+function html(status: number) {
+  return Promise.resolve(new Response('<html></html>', { status }))
+}

@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/beyzasenoll/smart-campaign-composer/backend/migrations"
 )
 
 // New creates an empty database, removes it when the test ends, and returns its URL. It needs the
@@ -40,6 +43,19 @@ func New(t testing.TB) string {
 
 	u.Path = "/" + name
 	return u.String()
+}
+
+// ConnectWithTables connects to a new database that has tables but no rows.
+func ConnectWithTables(t testing.TB) *pgx.Conn {
+	t.Helper()
+
+	conn := Connect(t, New(t))
+	db := stdlib.OpenDB(*conn.Config())
+	defer db.Close()
+	if err := migrations.Up(t.Context(), db); err != nil {
+		t.Fatalf("create tables: %v", err)
+	}
+	return conn
 }
 
 // Connect opens a connection that closes when the test ends.

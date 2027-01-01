@@ -1,0 +1,94 @@
+package segment
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Audience says how many people a rule finds, and how many of them we can reach. Someone is reachable
+// on a channel if they agreed to it and we have their phone number or email address.
+type Audience struct {
+	Matching  int
+	Reachable int // on at least one channel
+	BySMS     int
+	ByEmail   int
+}
+
+// Database is a connection, a pool or a transaction.
+type Database interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// Count finds the people who meet all conditions of the rule at the given time.
+func Count(ctx context.Context, db Database, rule Rule, now time.Time) (Audience, error) {
+	if len(rule.conditions) == 0 && !rule.everyone {
+		return Audience{}, errors.New("count audience: the rule is empty")
+	}
+	where, args := buildWhere(rule, now)
+	sql := `
+		SELECT count(*),
+		       count(*) FILTER (WHERE sms OR email),
+		       count(*) FILTER (WHERE sms),
+		       count(*) FILTER (WHERE email)
+		FROM (
+			SELECT u.sms_consent AND u.phone IS NOT NULL AS sms,
+			       u.email_consent AND u.email IS NOT NULL AS email
+			FROM users u
+			WHERE ` + where + `
+		) AS matching`
+	var a Audience
+	if err := db.QueryRow(ctx, sql, args...).Scan(&a.Matching, &a.Reachable, &a.BySMS, &a.ByEmail); err != nil {
+		return Audience{}, fmt.Errorf("count audience: %w", err)
+	}
+	return a, nil
+}
+
+// buildWhere joins the SQL of all conditions. The text consists only of our own SQL and numbered
+// parameters such as $1. Every value goes into args, which PostgreSQL receives separately.
+func buildWhere(rule Rule, now time.Time) (string, []any) {
+	if rule.everyone {
+		return "true", nil
+	}
+	var parts []string
+	var args []any
+	for _, c := range rule.conditions {
+		sql := supported[c.kind].sql
+		for _, value := range []struct {
+			place string
+			value any
+		}{
+			{"{cities}", c.cities},
+			{"{since}", now.Add(-time.Duration(c.days) * 24 * time.Hour)},
+			{"{now}", now},
+			{"{kurus}", c.kurus},
+		} {
+			// PostgreSQL refuses parameters that the query doesn't use.
+			if strings.Contains(sql, value.place) {
+				args = append(args, value.value)
+				sql = strings.ReplaceAll(sql, value.place, "$"+strconv.Itoa(len(args)))
+			}
+		}
+		parts = append(parts, sql)
+	}
+	return strings.Join(parts, " AND "), args
+}
+
+// Cities returns the cities in our data. A rule can name only these.
+func Cities(ctx context.Context, db Database) ([]string, error) {
+	rows, err := db.Query(ctx, "SELECT DISTINCT city FROM users ORDER BY city")
+	if err != nil {
+		return nil, fmt.Errorf("list cities: %w", err)
+	}
+	cities, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list cities: %w", err)
+	}
+	return cities, nil
+}

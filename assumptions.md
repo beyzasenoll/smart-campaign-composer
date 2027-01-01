@@ -29,19 +29,49 @@ Approval must come from a person, but the requirements don't mention login or ro
 
 ## Audience
 
-### A-5: What does "without buying" mean? (Open)
-It could mean never, not in the last 30 days, or not since adding to the cart.
-- **Proposal:** no purchase since the most recent cart addition. The UI shows the
-  interpretation so the marketer can correct it.
+### A-5: What does "without buying" mean? (Confirmed)
+It could mean never, not in the last 30 days, or not since adding to the cart. On the fake data, the
+example brief matches about 170, 410 or 500 people, depending on the meaning. The exact number changes
+a little during the day, because the 30 days end at the current time.
+- **Agreed:** no purchase since the most recent cart addition. The page says so in words. A brief that
+  clearly asks for one of the other meanings gets that one.
 
-### A-6: Which channels does a person receive? (Open)
-- **Proposal:** every channel in the campaign that they have consented to, so one person can
-  receive both an SMS and an email.
+### A-6: Which channels does a person receive? (Confirmed)
+- **Agreed:** every channel in the campaign that they have consented to, so one person can
+  receive both an SMS and an email. For now, every campaign uses both channels.
 
-### A-11: Does someone who agreed to a channel but has no contact detail for it count? (Open)
+### A-11: Does someone who agreed to a channel but has no contact detail for it count? (Confirmed)
 A person can agree to SMS and still have no phone number. The fake data includes such people.
-- **Proposal:** no. The audience size counts only people we can reach on at least one channel, and
-  shows the number for each channel.
+- **Agreed:** they match, but don't count as reachable. The page shows both numbers separately: how
+  many people match, and how many of them we can reach on at least one channel and on each channel.
+
+### A-12: What if a brief asks for something we can't filter by? (Confirmed)
+For example "women over 40": we store neither gender nor age. Leaving that part out would reach far
+more people than the marketer asked for.
+- **Agreed:** show no audience, name the part, and list what is possible. This also holds when the rest
+  of the brief is fine, and for the mock model.
+- Our code notices only one thing that a model leaves out without saying so: a city from our data. If the
+  brief names one and the audience ignores it, the answer is invalid (D-16). The mock leaves nothing out,
+  because it accounts for every word. For Claude, the rest depends on the prompt, so the evals must
+  include such briefs.
+
+### A-13: What if a brief names no audience? (Confirmed)
+"Offer 30% off" doesn't say to whom.
+- **Agreed:** ask the marketer. Everyone is the audience only if the brief says so. An empty rule is
+  always an error.
+
+### A-14: What exactly are "the last 30 days"? (Confirmed)
+Whole days would depend on a time zone.
+- **Agreed:** the 30 × 24 hours before now. Periods can be 1 to 365 days long.
+- Something that happened exactly 30 × 24 hours ago, or right now, is still within them.
+- Signups and events in the future are ignored, as if they hadn't happened. This also holds for "never
+  bought" and "not since adding to the cart".
+- The signup is stored as a day without a time. It counts as 00:00 UTC on that day.
+
+### A-15: What if a brief names a city we don't have? (Confirmed)
+Nobody would match, and the marketer couldn't tell a typing mistake from an empty audience.
+- **Agreed:** say that the city isn't in our data. Different spellings such as "İstanbul" are fine.
+  A valid rule that matches nobody shows 0 with a note.
 
 ## Content
 

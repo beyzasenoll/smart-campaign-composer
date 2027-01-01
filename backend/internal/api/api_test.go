@@ -13,6 +13,7 @@ import (
 
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/database"
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
 )
 
 // Nothing listens on port 1, so this database is always down.
@@ -58,6 +59,7 @@ func TestUnsupportedRequests(t *testing.T) {
 	}{
 		{name: "writing to healthz", method: http.MethodPost, path: "/healthz", want: http.StatusMethodNotAllowed},
 		{name: "writing to readyz", method: http.MethodPost, path: "/readyz", want: http.StatusMethodNotAllowed},
+		{name: "reading an audience", method: http.MethodGet, path: "/api/audience", want: http.StatusMethodNotAllowed},
 		{name: "unknown address", method: http.MethodGet, path: "/unknown", want: http.StatusNotFound},
 	}
 
@@ -83,8 +85,17 @@ func newHandler(t *testing.T, databaseURL string) (http.Handler, *bytes.Buffer) 
 }
 
 func newHandlerForPool(db *pgxpool.Pool) (http.Handler, *bytes.Buffer) {
+	return newHandlerForPoolAndModel(db, nil)
+}
+
+func newHandlerWithModel(t *testing.T, databaseURL string, model segment.Model) (http.Handler, *bytes.Buffer) {
+	t.Helper()
+	return newHandlerForPoolAndModel(newPool(t, databaseURL), model)
+}
+
+func newHandlerForPoolAndModel(db *pgxpool.Pool, model segment.Model) (http.Handler, *bytes.Buffer) {
 	var log bytes.Buffer
-	return api.NewHandler(db, slog.New(slog.NewTextHandler(&log, nil))), &log
+	return api.NewHandler(db, model, slog.New(slog.NewTextHandler(&log, nil))), &log
 }
 
 func newPool(t *testing.T, databaseURL string) *pgxpool.Pool {

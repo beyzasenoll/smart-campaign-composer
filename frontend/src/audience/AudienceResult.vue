@@ -1,0 +1,138 @@
+<script setup lang="ts">
+import type { Answer, Failure } from './askAudience'
+
+defineProps<{ result: Answer | Failure }>()
+
+const exampleBriefs = [
+  'Remind customers in Istanbul who abandoned their cart in the last 30 days. Offer 30% off.',
+  "Tell customers who haven't bought anything in the last 60 days about free shipping.",
+  'Offer 20% off to all customers.',
+]
+
+const problems: Record<Failure['error'], { title: string; advice: string }> = {
+  model_failed: { title: "The model didn't answer.", advice: 'Your brief is still here. Try again in a moment.' },
+  invalid_answer: {
+    title: 'The model gave no usable answer.',
+    advice: 'Try again, or say in simpler words who should get the message.',
+  },
+  database_unavailable: {
+    title: "The customer data isn't available right now.",
+    advice: 'Your brief is still here. Try again in a moment.',
+  },
+  brief_too_long: { title: 'The brief is too long.', advice: 'Shorten it to 2,000 characters.' },
+  brief_empty: { title: 'The brief is empty.', advice: 'Write who should get the message.' },
+  invalid_request: { title: "The application couldn't read the request.", advice: 'Reload the page and try again.' },
+  unreachable: {
+    title: "The application can't be reached.",
+    advice: 'Your brief is still here. Check the system status below. Try again once the API is working.',
+  },
+}
+
+const format = (count: number) => count.toLocaleString('en-US')
+</script>
+
+<template>
+  <div class="result">
+    <template v-if="'error' in result">
+      <h3 class="bad">{{ problems[result.error].title }}</h3>
+      <p>{{ problems[result.error].advice }}</p>
+    </template>
+
+    <template v-else-if="result.answer === 'unsupported'">
+      <h3>No audience, because this can't be used to choose people:</h3>
+      <ul class="parts">
+        <li v-for="(part, i) in result.parts" :key="i">{{ part }}</li>
+      </ul>
+      <p>Remove or reword it. You can choose people by:</p>
+      <ul>
+        <li>the city they live in: {{ result.cities.join(', ') }}</li>
+        <li>when they signed up</li>
+        <li>when they last added something to their cart</li>
+        <li>when they last bought something, or that they never have, or not since filling their cart</li>
+        <li>how much they spent</li>
+      </ul>
+      <p>Periods can be up to 365 days long.</p>
+    </template>
+
+    <template v-else-if="result.answer === 'no_audience'">
+      <h3>The brief doesn't say who should get the message.</h3>
+      <p>Add that, or write "all customers" if you mean everyone. For example:</p>
+      <ul class="examples">
+        <li v-for="example in exampleBriefs" :key="example">{{ example }}</li>
+      </ul>
+    </template>
+
+    <template v-else>
+      <h3 v-if="result.answer === 'everyone'">Everyone: all customers</h3>
+      <template v-else>
+        <h3>People who meet all of these:</h3>
+        <ul class="conditions">
+          <li v-for="condition in result.conditions" :key="condition">{{ condition }}</li>
+        </ul>
+      </template>
+
+      <dl>
+        <div class="main">
+          <dt>People who match</dt>
+          <dd>{{ format(result.audience.matching) }}</dd>
+        </div>
+        <div class="main">
+          <dt>Can be reached</dt>
+          <dd>{{ format(result.audience.reachable) }}</dd>
+        </div>
+        <div>
+          <dt>By SMS</dt>
+          <dd>{{ format(result.audience.bySms) }}</dd>
+        </div>
+        <div>
+          <dt>By email</dt>
+          <dd>{{ format(result.audience.byEmail) }}</dd>
+        </div>
+      </dl>
+      <p v-if="result.audience.matching === 0">Nobody matches. Try a longer period or fewer conditions.</p>
+      <p v-else-if="result.audience.reachable === 0">
+        People match, but none of them can be reached. They haven't agreed to SMS or email, or the phone number or email
+        address is missing.
+      </p>
+      <p v-else class="hint">Someone who can be reached both ways counts once under "Can be reached".</p>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.result {
+  padding: 0.25rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+h3 {
+  font-size: 1rem;
+}
+
+.bad {
+  color: var(--bad);
+}
+
+dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+
+dt,
+.hint {
+  color: var(--neutral);
+}
+
+dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.main dd {
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+</style>
