@@ -64,14 +64,16 @@ Listed in the order we plan to build them.
   different number of matching people. (verified: `TestCountExampleBriefOnFakeData`)
 
 **Working with the model's answer**
-- [ ] AC-7: The model's answer is exactly one of these: a rule, "everyone", the parts of the brief we
+- [x] AC-7: The model's answer is exactly one of these: a rule, "everyone", the parts of the brief we
   can't filter by, or "the brief names no audience". Anything else is invalid. "Everyone" matches all
-  customers, but counts only the reachable ones as reachable.
-- [ ] AC-8: After an invalid answer, the model is asked once more and told the reason. If the second
+  customers, but counts only the reachable ones as reachable. (verified: `TestParseAnswerAccepts`,
+  `TestParseAnswerEveryone`, `TestParseAnswerRejects`, `TestProposeUsesValidAnswer`)
+- [x] AC-8: After an invalid answer, the model is asked once more and told the reason. If the second
   answer is valid, it is used. If not, the marketer gets an error and no audience. There is never a
-  third attempt.
-- [ ] AC-9: If the model fails or doesn't answer, the marketer gets an error and no audience, at most
-  30 seconds after sending the brief, both attempts included.
+  third attempt. (verified: `TestProposeAsksOnceMoreAfterInvalidAnswer`, `TestProposeWithoutUsableAnswer`)
+- [x] AC-9: If the model fails or doesn't answer, the marketer gets an error and no audience, at most
+  30 seconds after sending the brief, both attempts included. (verified: `TestProposeTimeLimit`,
+  `TestProposeWithoutUsableAnswer`, `TestProposeStopsWhenTheMarketerLeaves`)
 
 **The mock model**
 - [ ] AC-10: The mock turns English briefs into the right rule. It knows at least two wordings for every

@@ -406,10 +406,20 @@ model must never run.
   choose it. Signups are compared in UTC, whatever the time zone of the database session.
 - The check for consent and contact details isn't part of the rule. The backend always adds it.
 - "Everyone", "we can't filter by this" and "no audience named" are separate answers next to the rule,
-  so an empty list never means everyone.
+  so an empty list never means everyone. Every answer names its type, and a value that belongs to
+  another type makes it invalid:
+
+  ```json
+  {"answer": "rule", "rule": {"conditions": [ … ]}}
+  {"answer": "everyone"}
+  {"answer": "unsupported", "parts": ["women over 40"]}
+  {"answer": "no_audience"}
+  ```
+- An unsupported part doesn't have to appear in the brief word for word, because a model may shorten it.
 
 **Alternatives**
 - **SQL from the model, checked by us:** more flexible, but checking SQL reliably is very hard.
+- **One key for each answer, such as `{"everyone": true}`:** shorter, but allows `{"everyone": false}`.
 - **Nested groups with "and" and "or":** can express more briefs, but is harder to check and to explain
   on the page. A city condition can list several cities, which covers the most common "or".
 - **A query builder library:** saves little with about ten fixed pieces of SQL, and adds a dependency.
@@ -431,9 +441,23 @@ model must never run.
 - The mock looks for English key phrases, cities and numbers, so a changed brief gives a changed
   audience. It also knows the Turkish wording of the example brief, but no other Turkish.
 - The mock has to account for every word. If one is left that it doesn't know, it gives no rule and
-  names it. So it can never ignore part of a brief, which A-12 in `assumptions.md` forbids.
-- After an invalid answer, the model is asked once more and told the reason. After a second one, the
-  marketer sees an error. Both attempts together may take 30 seconds.
+  names it. So it can never ignore part of a brief, which A-12 in `assumptions.md` forbids. Few words are
+  ignored everywhere. "But" isn't one of them: "everyone but those in Istanbul" would select Istanbul.
+- After an invalid answer, the model is asked once more, with its answer and the reason. After a second
+  one, the marketer sees an error.
+- The marketer waits at most 30 seconds for both attempts and the database together. A limit for each
+  attempt would cut off a slow first answer for no reason. A model has to stop when it is canceled,
+  because Go can't stop it from outside.
+- When the model fails, we don't ask again. A client for the real API can repeat such requests itself.
+- Errors contain neither the brief nor the answer, because they are logged. The model's own error can
+  quote the brief or an API key, so it isn't passed on. Instead, there are three fixed errors: failed, no
+  answer in time, and invalid twice. The client for the real API can log safe details itself, such as the
+  status code and the request number.
+- If the brief names a city from our data and the audience ignores it, the answer is invalid. "Everyone"
+  for a brief about customers in Istanbul would reach about three times as many people. The model gets
+  its second attempt with this reason, and then the marketer sees an error.
+- Our code can't check whether an answer fits the rest of the brief. The page therefore shows the audience
+  in plain words with its size, a person has to approve it, and Claude's answers need evals.
 - Tests that need bad or slow answers use their own fake model. No special words in a brief trigger
   errors.
 
@@ -443,9 +467,17 @@ model must never run.
 - **A list of unsupported topics, such as age:** accepts more wordings, but silently ignores everything
   that isn't on the list. "Left-handed people in Istanbul" would give everyone in Istanbul.
 - **Fixed answers for a few briefs:** simpler, but any other brief would fail or get a wrong audience.
+- **Only a warning when a city is ignored:** never stops a correct answer, but is easy to overlook.
+- **A second model that checks the first:** could notice more, but costs time and money, and can be wrong
+  too. Consider it if the evals show that we need it.
 - **No second attempt, or more than one:** without one, a single slip stops the marketer. With more,
   the wait grows for little gain.
 
-**Cost:** The mock refuses some briefs that are fine, because it doesn't know a harmless word in them.
+**Cost:** "Tell everyone about our new shop in Istanbul" gives an error, although everyone is right. The
+marketer has to leave out the city. We have to look at this again when the brief also shapes the message.
+The log doesn't show what was wrong with an answer.
+
+The mock refuses some briefs that are fine, because it doesn't know a harmless word in them.
 It then names the word, and the page says that a mock is in use. Refusing too much is safer than
-messaging too many people.
+messaging too many people. The mock also doesn't understand what a city refers to: "a discount in
+Istanbul" selects people in Istanbul. The page shows the rule in words, so the marketer can notice it.

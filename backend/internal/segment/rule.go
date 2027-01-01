@@ -16,10 +16,11 @@ const (
 	maxLira = 1_000_000_000
 )
 
-// Rule describes an audience. A person must meet all of its conditions. Only Parse can fill a Rule, so
-// one with conditions has always been checked.
+// Rule describes an audience. A person must meet all of its conditions. Only Parse and ParseAnswer can
+// fill a Rule, so one that finds anybody has always been checked.
 type Rule struct {
 	conditions []condition
+	everyone   bool // has no conditions on purpose
 }
 
 type condition struct {
@@ -36,26 +37,70 @@ type kind struct {
 }
 
 // spec says which values a condition needs, and refuses all others. Its SQL finds the people who meet
-// the condition. {cities}, {since}, {now} and {kurus} mark the places of the values, see audience.go.
+// the condition. {cities}, {since}, {now} and {kurus} mark the places of the values, see audience.go. Its
+// words say the same to the marketer, with {cities}, {days} and {lira}.
 type spec struct {
 	cities, days, amount bool
 	sql                  string
+	words                string
 }
 
 // supported lists every condition that a rule can contain. Consent and contact details must never be
 // here: the audience query always checks them itself.
 var supported = map[kind]spec{
-	{"city", "in"}:                               {cities: true, sql: "u.city = ANY({cities})"},
-	{"city", "not_in"}:                           {cities: true, sql: "u.city <> ALL({cities})"},
-	{"signup", "within_days"}:                    {days: true, sql: signup + " BETWEEN {since} AND {now}"},
-	{"signup", "more_than_days_ago"}:             {days: true, sql: signup + " < {since}"},
-	{"last_cart_add", "within_days"}:             {days: true, sql: latestCart + " >= {since}"},
-	{"last_purchase", "within_days"}:             {days: true, sql: latestPurchase + " >= {since}"},
-	{"last_purchase", "not_within_days"}:         {days: true, sql: "coalesce(" + latestPurchase + " < {since}, true)"},
-	{"last_purchase", "never"}:                   {sql: latestPurchase + " IS NULL"},
-	{"last_purchase", "not_since_last_cart_add"}: {sql: latestCart + " > coalesce(" + latestPurchase + ", '-infinity')"},
-	{"total_spent", "at_least"}:                  {days: true, amount: true, sql: spentKurus + " >= {kurus}"},
-	{"total_spent", "at_most"}:                   {days: true, amount: true, sql: spentKurus + " <= {kurus}"},
+	{"city", "in"}: {
+		cities: true,
+		sql:    "u.city = ANY({cities})",
+		words:  "live in {cities}",
+	},
+	{"city", "not_in"}: {
+		cities: true,
+		sql:    "u.city <> ALL({cities})",
+		words:  "don't live in {cities}",
+	},
+	{"signup", "within_days"}: {
+		days:  true,
+		sql:   signup + " BETWEEN {since} AND {now}",
+		words: "signed up in the last {days}",
+	},
+	{"signup", "more_than_days_ago"}: {
+		days:  true,
+		sql:   signup + " < {since}",
+		words: "signed up more than {days} ago",
+	},
+	{"last_cart_add", "within_days"}: {
+		days:  true,
+		sql:   latestCart + " >= {since}",
+		words: "added something to their cart in the last {days}",
+	},
+	{"last_purchase", "within_days"}: {
+		days:  true,
+		sql:   latestPurchase + " >= {since}",
+		words: "bought something in the last {days}",
+	},
+	{"last_purchase", "not_within_days"}: {
+		days:  true,
+		sql:   "coalesce(" + latestPurchase + " < {since}, true)",
+		words: "haven't bought anything in the last {days}",
+	},
+	{"last_purchase", "never"}: {
+		sql:   latestPurchase + " IS NULL",
+		words: "have never bought anything",
+	},
+	{"last_purchase", "not_since_last_cart_add"}: {
+		sql:   latestCart + " > coalesce(" + latestPurchase + ", '-infinity')",
+		words: "haven't bought anything since they last added something to their cart",
+	},
+	{"total_spent", "at_least"}: {
+		days: true, amount: true,
+		sql:   spentKurus + " >= {kurus}",
+		words: "spent at least {lira} in the last {days}",
+	},
+	{"total_spent", "at_most"}: {
+		days: true, amount: true,
+		sql:   spentKurus + " <= {kurus}",
+		words: "spent at most {lira} in the last {days}",
+	},
 }
 
 // Parts of the SQL above. Events after {now} don't count, as if they hadn't happened.
@@ -120,11 +165,8 @@ func parseCondition(data jsontext.Value, cities []string) (condition, []error) {
 
 	var faults []error
 	check := func(name string, needed, given bool) bool {
-		switch {
-		case needed && !given:
-			faults = append(faults, fmt.Errorf("%s is missing", name))
-		case given && !needed:
-			faults = append(faults, fmt.Errorf("%s doesn't belong here", name))
+		if err := checkPresence(name, needed, given); err != nil {
+			faults = append(faults, err)
 		}
 		return needed && given
 	}
@@ -168,4 +210,23 @@ func parseAmount(value jsontext.Value) (int64, error) {
 
 func unmarshal(data []byte, target any) error {
 	return json.Unmarshal(data, target, json.RejectUnknownMembers(true))
+}
+
+// Describe says in plain words what people have to meet, one line for each condition.
+func (r Rule) Describe() []string {
+	var lines []string
+	for _, c := range r.conditions {
+		cities := strings.Join(c.cities, ", ")
+		if last := strings.LastIndex(cities, ", "); last >= 0 {
+			cities = cities[:last] + " or " + cities[last+len(", "):]
+		}
+		days := strconv.Itoa(c.days) + " days"
+		if c.days == 1 {
+			days = "1 day"
+		}
+		lira := fmt.Sprintf("%d.%02d lira", c.kurus/100, c.kurus%100)
+		lira = strings.Replace(lira, ".00", "", 1)
+		lines = append(lines, strings.NewReplacer("{cities}", cities, "{days}", days, "{lira}", lira).Replace(supported[c.kind].words))
+	}
+	return lines
 }

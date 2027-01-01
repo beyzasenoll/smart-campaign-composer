@@ -3,6 +3,7 @@ package segment_test
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -51,6 +52,41 @@ func TestParseAccepts(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			checkAccepted(t, tt.rule)
+		})
+	}
+}
+
+func TestDescribe(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		condition string
+		want      string
+	}{
+		{inIstanbul, "live in Istanbul"},
+		{cityIn(`"Istanbul","Ankara","Izmir"`), "live in Istanbul, Ankara or Izmir"},
+		{`{"field":"city","operator":"not_in","cities":["Istanbul","Ankara"]}`, "don't live in Istanbul or Ankara"},
+		{`{"field":"signup","operator":"within_days","days":30}`, "signed up in the last 30 days"},
+		{`{"field":"signup","operator":"more_than_days_ago","days":1}`, "signed up more than 1 day ago"},
+		{recentCart, "added something to their cart in the last 30 days"},
+		{cartWithin("1"), "added something to their cart in the last 1 day"},
+		{`{"field":"last_purchase","operator":"within_days","days":30}`, "bought something in the last 30 days"},
+		{`{"field":"last_purchase","operator":"not_within_days","days":30}`, "haven't bought anything in the last 30 days"},
+		{`{"field":"last_purchase","operator":"never"}`, "have never bought anything"},
+		{notBought, "haven't bought anything since they last added something to their cart"},
+		{spent("499.9"), "spent at least 499.90 lira in the last 30 days"},
+		{`{"field":"total_spent","operator":"at_most","amount":500,"days":30}`, "spent at most 500 lira in the last 30 days"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			t.Parallel()
+			r, err := segment.Parse([]byte(rule(tt.condition)), knownCities)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if got := r.Describe(); !slices.Equal(got, []string{tt.want}) {
+				t.Errorf("description = %q, want %q", got, tt.want)
+			}
 		})
 	}
 }

@@ -50,9 +50,10 @@ For example "women over 40": we store neither gender nor age. Leaving that part 
 more people than the marketer asked for.
 - **Agreed:** show no audience, name the part, and list what is possible. This also holds when the rest
   of the brief is fine, and for the mock model.
-- Our code can't notice when a model leaves something out without saying so. The mock can't do that,
-  because it accounts for every word. For Claude, it depends on the prompt, so the evals must include
-  such briefs.
+- Our code notices only one thing that a model leaves out without saying so: a city from our data. If the
+  brief names one and the audience ignores it, the answer is invalid (D-16). The mock leaves nothing out,
+  because it accounts for every word. For Claude, the rest depends on the prompt, so the evals must
+  include such briefs.
 
 ### A-13: What if a brief names no audience? (Confirmed)
 "Offer 30% off" doesn't say to whom.

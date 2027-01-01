@@ -28,7 +28,7 @@ type Database interface {
 
 // Count finds the people who meet all conditions of the rule at the given time.
 func Count(ctx context.Context, db Database, rule Rule, now time.Time) (Audience, error) {
-	if len(rule.conditions) == 0 {
+	if len(rule.conditions) == 0 && !rule.everyone {
 		return Audience{}, errors.New("count audience: the rule is empty")
 	}
 	where, args := buildWhere(rule, now)
@@ -53,6 +53,9 @@ func Count(ctx context.Context, db Database, rule Rule, now time.Time) (Audience
 // buildWhere joins the SQL of all conditions. The text consists only of our own SQL and numbered
 // parameters such as $1. Every value goes into args, which PostgreSQL receives separately.
 func buildWhere(rule Rule, now time.Time) (string, []any) {
+	if rule.everyone {
+		return "true", nil
+	}
 	var parts []string
 	var args []any
 	for _, c := range rule.conditions {
