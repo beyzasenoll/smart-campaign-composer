@@ -91,7 +91,7 @@ needs a reason.
 - `ai-sessions/`: the original JSONL transcripts of every Claude Code session, with tool calls and
   results. Keys, credentials and personal data are redacted, and nothing else is altered. Text
   exports don't replace them. They should show that we question AI suggestions and check the code.
-- A note on any other AI tool used, what it was for, and its session records.
+- A note on any other AI tool used and what it was for. Session records are only required for Claude Code.
 - A Git history of small, meaningful commits that is never rewritten and contains no secrets.
 
 ## Optional, only after the core works
