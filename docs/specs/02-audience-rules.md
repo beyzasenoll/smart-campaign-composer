@@ -76,10 +76,11 @@ Listed in the order we plan to build them.
   `TestProposeWithoutUsableAnswer`, `TestProposeStopsWhenTheMarketerLeaves`)
 
 **The mock model**
-- [ ] AC-10: The mock turns English briefs into the right rule. It knows at least two wordings for every
+- [x] AC-10: The mock turns English briefs into the right rule. It knows at least two wordings for every
   supported condition and understands the example brief. Changing the city or the number of days in a
-  brief changes the rule.
-- [ ] AC-11: A Turkish brief gives exactly the same rule as the English example brief. Changing the city
+  brief changes the rule. (verified: `TestMockUnderstandsConditions`,
+  `TestMockGivesTheSameRuleForBothLanguages`)
+- [x] AC-11: A Turkish brief gives exactly the same rule as the English example brief. Changing the city
   or the number of days changes both rules in the same way. The tests use this paraphrase:
 
   > İstanbul'da oturan ve son 30 gün içinde sepetine ürün koyup satın almayan müşterilere %30 indirimi
@@ -87,14 +88,20 @@ Listed in the order we plan to build them.
 
   The original Turkish brief isn't in the repository, because we don't know if it may be public. It is
   checked by hand on the developer's computer, and must give the same rule too.
-- [ ] AC-12: The mock never ignores a part of a brief. Every word must belong to a condition, to the
+
+  (verified: `TestMockGivesTheSameRuleForBothLanguages` for the paraphrase. The original was compared
+  outside the repository on 2027-01-01, also with other cities and numbers of days.)
+- [x] AC-12: The mock never ignores a part of a brief. Every word must belong to a condition, to the
   message (such as the discount or the tone), or to a fixed list of filler words. Otherwise it returns
   no rule and names the parts it couldn't use. This covers:
   - things we don't store, such as "women over 40", and words it has never seen, such as "left-handed"
   - a city that isn't in our data, and a period longer than 365 days
   - "not", "or", "except" and similar words outside a known condition, which are never filler
-- [ ] AC-13: "Everyone" is the answer only when the brief says so, for example "all customers". When
+
+  (verified: `TestMockNamesWhatItCannotUse`, `TestMockNoticesEveryExtraWord`)
+- [x] AC-13: "Everyone" is the answer only when the brief says so, for example "all customers". When
   the mock knows every word, but none describes an audience, it answers that the brief names none.
+  (verified: `TestMockTellsEveryoneFromNoAudience`)
 
 **The API**
 - [ ] AC-14: An empty brief, or one over 2,000 characters, is refused with a reason, and the model isn't
