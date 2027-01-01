@@ -341,6 +341,42 @@ func TestCountRefusesEmptyRule(t *testing.T) {
 	}
 }
 
+func TestRecipients(t *testing.T) {
+	t.Parallel()
+
+	conn := testdb.ConnectWithTables(t)
+	if _, err := conn.Exec(t.Context(), `
+		INSERT INTO users (id, first_name, last_name, city, signup_date, sms_consent, phone, email_consent, email) VALUES
+			(1, 'Ada', 'A', 'Istanbul', '2025-01-01', true, '+900000000001', true, 'a@example.com'),
+			(2, 'Ada', 'B', 'Istanbul', '2025-01-01', true, '+900000000002', false, 'b@example.com'),
+			(3, 'Ada', 'C', 'Istanbul', '2025-01-01', true, NULL, false, NULL),
+			(4, 'Ada', 'D', 'Izmir', '2025-01-01', false, '+900000000004', true, 'd@example.com'),
+			(5, 'Can', 'E', 'Istanbul', '2025-01-01', false, '+900000000005', false, 'e@example.com'),
+			(6, 'Can', 'F', 'Ankara', '2025-01-01', true, '+900000000006', true, 'f@example.com')`); err != nil {
+		t.Fatalf("add people: %v", err)
+	}
+	r, err := segment.Parse([]byte(rule(`{"field":"city","operator":"in","cities":["Istanbul","Izmir"]}`)), knownCities)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	got, err := segment.Recipients(t.Context(), conn, r, now)
+	if err != nil {
+		t.Fatalf("Recipients: %v", err)
+	}
+	// Neither Can can be here: one can't be reached, and the other lives in Ankara.
+	want := []segment.Group{
+		{FirstName: "Ada", City: "Istanbul", BySMS: 2, ByEmail: 1},
+		{FirstName: "Ada", City: "Izmir", ByEmail: 1},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("recipients = %+v, want %+v", got, want)
+	}
+
+	if got, err := segment.Recipients(t.Context(), conn, segment.Rule{}, now); err == nil || got != nil {
+		t.Errorf("Recipients of an empty rule = %+v, %v, want nobody and an error", got, err)
+	}
+}
+
 func TestCities(t *testing.T) {
 	t.Parallel()
 

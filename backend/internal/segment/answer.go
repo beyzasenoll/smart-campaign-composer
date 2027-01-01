@@ -2,6 +2,7 @@ package segment
 
 import (
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
@@ -25,6 +26,33 @@ type Answer struct {
 	Rule        Rule     // for AnswerRule and AnswerEveryone
 	Unsupported []string // for AnswerUnsupported: the parts of the brief we can't filter by
 	OtherCities []string // for AnswerRule and AnswerEveryone: cities in the brief that aren't about the audience
+}
+
+// MarshalJSON writes the answer so that CheckAnswer can read it again. The page keeps it while the marketer
+// works on the texts.
+func (a Answer) MarshalJSON() ([]byte, error) {
+	output := struct {
+		Answer      AnswerType `json:"answer"`
+		Rule        *Rule      `json:"rule,omitzero"`
+		Parts       []string   `json:"parts,omitzero"`
+		OtherCities []string   `json:"other_cities,omitzero"`
+	}{Answer: a.Type, Parts: a.Unsupported, OtherCities: a.OtherCities}
+	if a.Type == AnswerRule {
+		output.Rule = &a.Rule
+	}
+	return json.Marshal(output)
+}
+
+// CheckAnswer checks an answer like ParseAnswer, and that it doesn't ignore a city in the brief.
+func CheckAnswer(data []byte, brief string, cities []string) (Answer, error) {
+	answer, err := ParseAnswer(data, cities)
+	if err != nil {
+		return Answer{}, err
+	}
+	if err := checkCities(brief, answer, cities); err != nil {
+		return Answer{}, err
+	}
+	return answer, nil
 }
 
 // ParseAnswer checks the JSON answer of a model. Each type of answer has its own values and refuses all

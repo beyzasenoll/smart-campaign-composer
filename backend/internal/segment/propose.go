@@ -97,10 +97,7 @@ func ask(ctx context.Context, model Model, request Request) (Answer, error) {
 		if err != nil {
 			return Answer{}, ErrModelFailed
 		}
-		answer, err := ParseAnswer(data, request.Cities)
-		if err == nil {
-			err = checkCities(request.Brief, answer, request.Cities)
-		}
+		answer, err := CheckAnswer(data, request.Brief, request.Cities)
 		if err == nil {
 			return answer, nil
 		}

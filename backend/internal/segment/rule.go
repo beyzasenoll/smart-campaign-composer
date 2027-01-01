@@ -212,6 +212,26 @@ func unmarshal(data []byte, target any) error {
 	return json.Unmarshal(data, target, json.RejectUnknownMembers(true))
 }
 
+// MarshalJSON writes the rule so that Parse can read it again.
+func (r Rule) MarshalJSON() ([]byte, error) {
+	type output struct {
+		Field    string         `json:"field"`
+		Operator string         `json:"operator"`
+		Cities   []string       `json:"cities,omitzero"`
+		Days     int            `json:"days,omitzero"`
+		Amount   jsontext.Value `json:"amount,omitzero"`
+	}
+	conditions := []output{}
+	for _, c := range r.conditions {
+		o := output{Field: c.field, Operator: c.operator, Cities: c.cities, Days: c.days}
+		if supported[c.kind].amount {
+			o.Amount = jsontext.Value(fmt.Sprintf("%d.%02d", c.kurus/100, c.kurus%100))
+		}
+		conditions = append(conditions, o)
+	}
+	return json.Marshal(map[string]any{"conditions": conditions})
+}
+
 // uses reports whether a condition includes or excludes the city.
 func (r Rule) uses(city string) bool {
 	return slices.ContainsFunc(r.conditions, func(c condition) bool { return slices.Contains(c.cities, city) })
