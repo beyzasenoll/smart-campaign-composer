@@ -11,7 +11,7 @@ The transcript files are not in the repository yet. They will be added in a sepa
 | Session | Date | Contents |
 |---|---|---|
 | `3200247d` | 2026-12-27 | First attempt. The requirements were missing from the message, so it was restarted. |
-| `c592bb9f` | 2026-12-27 | Development environment: planning, CLAUDE.md, permission rules, hooks, session export, skills and the review subagent. Then the architecture decisions and milestone 01 (foundation): spec, implementation, milestone review, fixes and security review. |
+| `c592bb9f` | 2026-12-27 to 2027-01-01 | Development environment: planning, CLAUDE.md, permission rules, hooks, session export, skills and the review subagent. Then the architecture decisions and milestone 01 (foundation): spec, implementation, milestone review, fixes, security review and merge. Milestone 02 (audience rules): the same steps. |
 | `cf26f31f` | 2026-12-27 | Automated trial of the review subagent on a fake milestone, started from `c592bb9f`. |
 
 ## Subagents of `c592bb9f`
@@ -23,6 +23,9 @@ The transcript files are not in the repository yet. They will be added in a sepa
 | `ad1501fd` | Reviewed the code of milestone 01 |
 | `a690ab35` | Looked up which container ports Docker exposes |
 | `a1ee6146` | Security review of milestone 01 |
+| `a448bc71` | Checked milestone 02 against its spec |
+| `a625963c` | Reviewed the code of milestone 02 |
+| `ac6801c3` | Security review of milestone 02 |
 
 ## Export and redaction
 
