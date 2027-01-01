@@ -38,7 +38,7 @@ func TestProgramFinishesItsRequestsWhenStopped(t *testing.T) {
 		INSERT INTO campaigns (brief, audience, audience_at, sms, subject, body, recipients, approved_at, started_at)
 		VALUES ('brief', '{}', now(), 'sms', 'subject', 'body', '', now(), now());
 		INSERT INTO messages (campaign_id, user_id, channel, address, body, next_attempt_at)
-		VALUES (1, 1, 'sms', '+900000000001', 'Hi Ada', now())`); err != nil {
+		VALUES (1, 1, 'sms', '+900000000001', 'Hi Ada', 'infinity')`); err != nil {
 		t.Fatal(err)
 	}
 	arrived, stopping := make(chan struct{}, 10), make(chan struct{})
@@ -54,7 +54,7 @@ func TestProgramFinishesItsRequestsWhenStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program)
 	cmd.Env = append(os.Environ(), "RUN_AS_WORKER=1", "WORKER_ADDR=127.0.0.1:0", "PROVIDER_URL="+provider.URL, "DATABASE_URL="+db.Config().ConnString())
@@ -73,17 +73,28 @@ func TestProgramFinishesItsRequestsWhenStopped(t *testing.T) {
 		close(stopping)
 		t.Fatalf("first log line = %q, want the address", first)
 	}
-	for _, path := range []string{"/healthz", "/readyz"} {
+	ask := func(path string) int {
 		response, err := http.Get("http://" + addr + path)
 		if err != nil {
+			close(stopping)
 			t.Fatal(err)
 		}
 		response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			t.Errorf("%s: status = %d, want 200", path, response.StatusCode)
-		}
+		return response.StatusCode
+	}
+	if got := ask("/healthz"); got != http.StatusOK {
+		t.Errorf("/healthz: status = %d, want 200", got)
+	}
+	// It waits only a second for the database, and the first connection can take longer. The program ends after a
+	// minute, and then this fails.
+	for ask("/readyz") != http.StatusOK {
+		time.Sleep(50 * time.Millisecond)
 	}
 
+	if _, err := db.Exec(t.Context(), "UPDATE messages SET next_attempt_at = now()"); err != nil {
+		close(stopping)
+		t.Fatal(err)
+	}
 	<-arrived
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/provider"
 )
@@ -25,8 +26,10 @@ func TestLimitIsShared(t *testing.T) {
 	}
 	server := httptest.NewServer(provider.New(db, behavior, slog.New(slog.NewTextHandler(io.Discard, nil))))
 	t.Cleanup(server.Close)
+	timing := quick
+	timing.RequestTimeout = 2 * time.Second // otherwise the silent requests take most of the time
 	for _, name := range []string{"a", "b"} {
-		startWorker(t, connect(t, db.Config().ConnString()), name, server.URL, quick)
+		startWorker(t, connect(t, db.Config().ConnString()), name, server.URL, timing)
 	}
 	waitUntilDone(t, db)
 

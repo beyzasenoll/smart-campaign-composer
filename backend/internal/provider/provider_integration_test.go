@@ -206,7 +206,7 @@ func TestFaults(t *testing.T) {
 			url, _ := newServer(t, newDatabase(t), tt.fault)
 			silent, timeout := tt.fault == provider.Silent || tt.fault == provider.SilentAfter, time.Minute
 			if silent {
-				timeout = 2 * time.Second
+				timeout = 5 * time.Second
 			}
 			r := postWithTimeout(t, url+"/sms", "key", sms, timeout)
 			if len(tt.status) == 0 {

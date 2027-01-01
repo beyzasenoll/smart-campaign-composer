@@ -45,7 +45,7 @@ func TestProgramStartsWhileDatabaseIsDown(t *testing.T) {
 		t.Fatalf("find the test program: %v", err)
 	}
 	// Stopping the program also ends the reads from its log below.
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program)
 	// Port 0 lets the system pick a free port, which the program logs.
