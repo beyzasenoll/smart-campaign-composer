@@ -528,16 +528,68 @@ describe('approving', () => {
     expect(page.find('[role=alert]').exists()).toBe(false)
   })
 
-  test('checks the texts again when another version is saved', async () => {
-    await openFinished()
-    await click(
-      approve,
-      () => answer(409, { error: 'old_version' }),
-      () => answer(200, { check: ready, campaign: { ...campaign, version: 2 } }),
-    )
-    expect(requests().at(-1)).toEqual(['PUT', '/api/campaigns/7/draft', { version: 2, draft }])
-    expect(buttons()).toEqual([approve])
-    expect(page.find('[role=alert]').text()).toContain('Another version')
+  // This happens with a second tab, or if the answer to an approval got lost that had saved new recipients.
+  describe('when another version is saved', () => {
+    /** Refuses versions as the API does. */
+    function apiHas(saved: number) {
+      fetchMock.mockImplementation((url: string, options: RequestInit) => {
+        const { version } = JSON.parse(options.body as string)
+        const isEdit = url.endsWith('/draft')
+        if (isEdit ? version <= saved : version !== saved) return answer(409, { error: 'old_version', version: saved })
+        if (!isEdit) return noContent()
+        saved = version
+        return answer(200, { check: ready, campaign: { ...campaign, version } })
+      })
+    }
+    const alert = () => page.find('[role=alert]').text()
+
+    test('saves the texts on the screen as the newest one, which can be approved', async () => {
+      await openFinished()
+      apiHas(3)
+      await click(approve)
+      expect(requests().at(-1)).toEqual(['PUT', '/api/campaigns/7/draft', { version: 4, draft }])
+      expect(alert()).toContain('saved again')
+      expect(buttons()).toEqual([approve])
+      await click(approve)
+      expect(requests().at(-1)).toEqual(['POST', '/api/campaigns/7/approval', { version: 4, brief }])
+      expect(status()).toContain('Approved')
+    })
+
+    test('does the same instead of starting', async () => {
+      await openFinished()
+      await click(approve)
+      apiHas(3)
+      await click('Start sending')
+      expect(requests().at(-1)).toEqual(['PUT', '/api/campaigns/7/draft', { version: 4, draft }])
+      expect(alert()).toContain('saved again')
+      expect(buttons()).toEqual([approve])
+    })
+
+    test('does not say that the texts were saved if they were not', async () => {
+      await openFinished()
+      await click(
+        approve,
+        () => answer(409, { error: 'old_version', version: 3 }),
+        () => answer(503, { error: 'database_unavailable' }),
+      )
+      expect(alert()).toContain('Another version')
+      expect(page.text()).not.toContain('saved again')
+      expect(status()).toContain("couldn't be checked")
+      expect(buttons()).toEqual(['Check again'])
+    })
+
+    test('can check an edit again', async () => {
+      vi.useFakeTimers()
+      await openFinished()
+      apiHas(5)
+      await page.find('textarea').setValue('new')
+      await vi.advanceTimersByTimeAsync(400)
+      await settle()
+      expect(status()).toContain('newer version')
+      await click('Check again')
+      expect(requests().at(-1)).toEqual(['PUT', '/api/campaigns/7/draft', { version: 6, draft: { ...draft, sms: 'new' } }])
+      expect(status()).toContain('Ready')
+    })
   })
 
   describe('and then', () => {

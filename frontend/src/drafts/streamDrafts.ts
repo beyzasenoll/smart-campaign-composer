@@ -96,10 +96,16 @@ export async function streamDrafts(
   return { error: 'disconnected' }
 }
 
+export interface Failure {
+  error: DraftError
+  /** What is saved, if the error is "old_version". */
+  version?: number
+}
+
 /** The error in an answer of the API. Everything else isn't from the API. */
-export function knownError(body: { error?: DraftError }): { error: DraftError } {
+export function knownError(body: Partial<Failure>): Failure {
   const error = apiErrors.find((known) => known === body?.error)
-  return { error: error ?? 'disconnected' }
+  return error === 'old_version' ? { error, version: body.version } : { error: error ?? 'disconnected' }
 }
 
 /** Reads Server-Sent Events. EventSource can't do this, because it only sends GET requests. */

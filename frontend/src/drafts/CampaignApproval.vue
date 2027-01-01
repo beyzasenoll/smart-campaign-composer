@@ -29,7 +29,15 @@ const messages = computed(() => describeMessages(props.campaign.bySms, props.cam
 <style scoped>
 .approval {
   display: flex;
-  gap: 0.5rem;
-  margin-top: 1rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+
+@media (max-width: 40rem) {
+  .approval button {
+    flex: 1 1 auto;
+  }
 }
 </style>

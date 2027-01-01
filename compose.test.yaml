@@ -40,7 +40,8 @@ services:
       - go-build-cache:/root/.cache/go-build
     working_dir: /backend
     # -count=1: Go can't tell that a database changed, so it must not reuse old results.
-    command: sh -c "go vet -tags=integration ./... && go test -race -count=1 -tags=integration ./..."
+    # -p 3: many tests measure time, so they shouldn't all compete for the computer at once.
+    command: sh -c "go vet -tags=integration ./... && go test -race -count=1 -p 3 -tags=integration ./..."
 
   page-tests:
     build:

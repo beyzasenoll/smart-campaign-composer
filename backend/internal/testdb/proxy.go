@@ -21,7 +21,7 @@ type Proxy struct {
 }
 
 // NewProxy starts a proxy that passes everything through. It returns the proxy and the URL to use
-// instead of databaseURL.
+// instead of databaseURL. Connecting through it has the same time limit as in real use.
 func NewProxy(t testing.TB, databaseURL string) (*Proxy, string) {
 	t.Helper()
 
@@ -37,6 +37,9 @@ func NewProxy(t testing.TB, databaseURL string) (*Proxy, string) {
 		p.Refuse()
 	})
 	u.Host = p.address
+	query := u.Query()
+	query.Del("connect_timeout")
+	u.RawQuery = query.Encode()
 	return p, u.String()
 }
 

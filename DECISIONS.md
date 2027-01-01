@@ -644,6 +644,11 @@ browser can't be trusted to say what that was.
   take them only after a second request has started the sending (A-21).
 - The API accepts only `localhost` and `127.0.0.1` as its address. Another website could otherwise point its own
   domain to this computer, and the check for other websites wouldn't notice.
+- No website may show our page inside its own. It could trick a person into clicking "Approve" there, and for the API
+  that click would look like any other.
+- If the API refuses a version, it says which one is saved. The page then saves the texts on the screen as the next
+  version, and the marketer has to approve them again. Counting up by one isn't enough: if an answer gets lost, the
+  page doesn't know how far the API is.
 
 **Alternatives**
 - **Saving only at approval:** one step less, but only the page could notice an outdated draft.
@@ -664,6 +669,9 @@ browser can't be trusted to say what that was.
   seconds, each changed a little at random so that messages don't all return together. That is about 2 minutes.
 - HTTP 429 also uses up one of the 8. It pauses the whole channel, so only the few requests already on their way
   are affected, and all other messages wait without losing an attempt.
+- The pause is as long as `Retry-After` says, but a message never waits less than its usual time. With
+  `Retry-After: 0`, the channel goes on at once. Repeating the message at once too could use up its 8 requests in
+  a moment. A date is compared with the `Date` of the same answer, because the provider's clock can differ from ours.
 - A request is cancelled after 5 seconds. A claim on a message expires after 30.
 - Repeats that are due go before messages that were never sent. Otherwise they would wait until a big campaign has
   sent everything else, which took up to 30 seconds longer in a test with 6,000 messages.

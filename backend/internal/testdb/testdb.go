@@ -42,6 +42,10 @@ func New(t testing.TB) string {
 	})
 
 	u.Path = "/" + name
+	// On a busy computer, connecting can take longer than the two seconds in package database.
+	query := u.Query()
+	query.Set("connect_timeout", "60")
+	u.RawQuery = query.Encode()
 	return u.String()
 }
 

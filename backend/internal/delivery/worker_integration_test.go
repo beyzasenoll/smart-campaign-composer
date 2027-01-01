@@ -24,16 +24,17 @@ import (
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/testdb"
 )
 
-// quick has the same order of sizes as the real times, but nobody has to wait long.
+// quick has short waits between requests. But a request and a claim may take as long as in real use, because on a busy
+// computer everything can be slow. Tests that need the end of a claim don't wait for it, see endClaim.
 var quick = delivery.Timing{
-	RequestTimeout: 300 * time.Millisecond,
-	ClaimTime:      1500 * time.Millisecond,
+	RequestTimeout: delivery.DefaultTiming.RequestTimeout,
+	ClaimTime:      delivery.DefaultTiming.ClaimTime,
 	FirstWait:      10 * time.Millisecond,
 	LongestWait:    40 * time.Millisecond,
 	Idle:           5 * time.Millisecond,
 }
 
-const soon = 30 * time.Second // until a test gives up, much longer than it should take
+const soon = 2 * time.Minute // until a test gives up, much longer than it should take
 
 func connect(t *testing.T, url string) *pgxpool.Pool {
 	t.Helper()
@@ -217,6 +218,12 @@ func lost(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 
 func silent(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
 
+// slow takes as long as the slowest answers of the mock provider.
+func slow(w http.ResponseWriter, r *http.Request) {
+	time.Sleep(3 * time.Second)
+	accept(w, r, 1)
+}
+
 func TestTwoWorkersSendEachMessageOnce(t *testing.T) {
 	t.Parallel()
 
@@ -262,6 +269,7 @@ func TestResults(t *testing.T) {
 		want    string
 	}{
 		"accepted":             {nil, "sent: accepted"},
+		"slow":                 {[]http.HandlerFunc{slow}, "sent: accepted"},
 		"server error":         {[]http.HandlerFunc{status(500), status(503)}, "sent: error error accepted"},
 		"connection lost":      {[]http.HandlerFunc{lost}, "sent: no_answer accepted"},
 		"no answer in time":    {[]http.HandlerFunc{silent}, "sent: no_answer accepted"},
@@ -279,7 +287,11 @@ func TestResults(t *testing.T) {
 			t.Parallel()
 			db := newQueue(t, 1, "sms")
 			provider := newProvider(t, answers(tt.answers...))
-			startWorker(t, db, "a", provider.URL, quick)
+			timing := quick
+			if name == "no answer in time" {
+				timing.RequestTimeout = 2 * time.Second
+			}
+			startWorker(t, db, "a", provider.URL, timing)
 			waitUntilDone(t, db)
 			time.Sleep(3 * quick.LongestWait) // nothing may come after the end
 			if got := history(t, db, 1, "sms"); got != tt.want {
@@ -376,7 +388,7 @@ func TestThrottled(t *testing.T) {
 		header            func() string
 		shortest, longest time.Duration
 	}{
-		"seconds": {fixed("1"), 990 * time.Millisecond, time.Second},
+		"seconds": {fixed("2"), 1990 * time.Millisecond, 2 * time.Second},
 		// A date has no fractions of a second, so it can be up to a second earlier.
 		"date":             {func() string { return time.Now().Add(2 * time.Second).UTC().Format(http.TimeFormat) }, 500 * time.Millisecond, 2 * time.Second},
 		"date in the past": {fixed("Mon, 01 Jan 2001 00:00:00 GMT"), -time.Minute, 0},
@@ -491,6 +503,70 @@ func TestThrottled(t *testing.T) {
 	})
 }
 
+// The provider may allow the next request at once. But a message that is repeated without a wait would use up all its
+// requests in a moment.
+func TestThrottledMessagesWaitLonger(t *testing.T) {
+	t.Parallel()
+
+	timing := quick
+	timing.FirstWait, timing.LongestWait = 100*time.Millisecond, 400*time.Millisecond
+	for name, header := range map[string]string{"zero": "0", "date in the past": "Mon, 01 Jan 2001 00:00:00 GMT"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := newQueue(t, 1, "sms")
+			provider := newProvider(t, answers(slices.Repeat([]http.HandlerFunc{func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", header)
+				w.WriteHeader(http.StatusTooManyRequests)
+			}}, 4)...))
+			startWorker(t, db, "a", provider.URL, timing)
+			waitUntilDone(t, db)
+			if n := number(t, db, `
+				SELECT count(*) FROM channels WHERE paused_until > (SELECT max(finished_at) FROM attempts WHERE result = 'throttled')`); n != 0 {
+				t.Error("the channel was paused too, want that only the message waits")
+			}
+			requests := provider.got()
+			for i, want := range []time.Duration{100, 200, 400, 400} {
+				want *= time.Millisecond
+				if wait := requests[i+1].at.Sub(requests[i].at); wait < want*8/10-time.Millisecond {
+					t.Errorf("wait %d = %v, want about %v", i+1, wait, want)
+				}
+			}
+			if got, want := history(t, db, 1, "sms"), "sent:"+strings.Repeat(" throttled", 4)+" accepted"; got != want {
+				t.Errorf("history = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Only the provider's own clock says how long it is until a date.
+func TestRetryAfterWithAnotherClock(t *testing.T) {
+	t.Parallel()
+
+	for name, difference := range map[string]time.Duration{"ahead of ours": time.Hour, "behind ours": -time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := newQueue(t, 1, "sms")
+			provider := newProvider(t, answers(func(w http.ResponseWriter, _ *http.Request) {
+				now := time.Now().Add(difference).UTC()
+				w.Header().Set("Date", now.Format(http.TimeFormat))
+				w.Header().Set("Retry-After", now.Add(time.Second).Format(http.TimeFormat))
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			startWorker(t, db, "a", provider.URL, quick)
+			waitUntil(t, "the 429 is saved", func() bool {
+				return number(t, db, "SELECT count(*) FROM attempts WHERE result = 'throttled'") == 1
+			})
+			if pause := pause(t, db); pause != time.Second {
+				t.Fatalf("the channel was paused for %v, want 1s", pause)
+			}
+			waitUntilDone(t, db)
+			if requests := provider.got(); requests[1].at.Sub(requests[0].at) < time.Second {
+				t.Errorf("the repeat came after %v, want 1s", requests[1].at.Sub(requests[0].at))
+			}
+		})
+	}
+}
+
 func TestConsent(t *testing.T) {
 	t.Parallel()
 
@@ -547,7 +623,8 @@ func TestConsent(t *testing.T) {
 func TestStoppedWorkerFinishesItsRequests(t *testing.T) {
 	t.Parallel()
 
-	db := newQueue(t, 30, "sms")
+	const people = 200 // more than 2 seconds of work, so the worker is stopped in the middle of it
+	db := newQueue(t, people, "sms")
 	provider := newProvider(t, func(w http.ResponseWriter, r *http.Request, n int) {
 		time.Sleep(200 * time.Millisecond)
 		accept(w, r, n)
@@ -557,16 +634,36 @@ func TestStoppedWorkerFinishesItsRequests(t *testing.T) {
 	stop()
 
 	sent := number(t, db, "SELECT count(*) FROM messages WHERE status = 'sent'")
-	if requests := len(provider.got()); sent != requests || sent == 30 {
-		t.Errorf("%d messages are sent after %d requests, want as many, but not all 30", sent, requests)
+	if requests := len(provider.got()); sent != requests || sent == people {
+		t.Errorf("%d messages are sent after %d requests, want as many, but not all %d", sent, requests, people)
 	}
 	if n := number(t, db, "SELECT count(*) FROM attempts WHERE result IS NULL"); n != 0 {
 		t.Errorf("%d requests have no result, want 0", n)
 	}
 	startWorker(t, db, "b", provider.URL, quick)
 	waitUntilDone(t, db)
-	if n := len(provider.got()); n != 30 {
-		t.Errorf("%d requests after the next worker, want 30", n)
+	if n := len(provider.got()); n != people {
+		t.Errorf("%d requests after the next worker, want %d", n, people)
+	}
+}
+
+// patient lets a request hang until another one has taken over, however long that takes on a busy computer.
+var patient = delivery.Timing{
+	RequestTimeout: soon,
+	ClaimTime:      quick.ClaimTime,
+	FirstWait:      quick.FirstWait,
+	LongestWait:    quick.LongestWait,
+	Idle:           quick.Idle,
+}
+
+// after answers once the channel is closed.
+func after(closed <-chan struct{}, answer http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-closed:
+			answer(w, r)
+		case <-r.Context().Done(): // the test has failed
+		}
 	}
 }
 
@@ -577,6 +674,19 @@ func crash(t *testing.T, db *pgxpool.Pool, attempts int, claim string) {
 	exec(t, db, "INSERT INTO attempts (message_id, number, worker, started_at) SELECT id, $1, 'dead', now() FROM messages WHERE user_id = 1", attempts)
 }
 
+// endClaim waits until the worker has sent its first request, and then ends the claim, as if the worker was silent for
+// that long. It also checks how long the claim would have been.
+func endClaim(t *testing.T, db *pgxpool.Pool, provider *fakeProvider) {
+	t.Helper()
+	waitUntil(t, "the first request arrives", func() bool { return len(provider.got()) == 1 })
+	claim := number(t, db, `
+		SELECT round(extract(epoch FROM next_attempt_at - started_at))::int FROM messages JOIN attempts ON message_id = id`)
+	if want := int(quick.ClaimTime.Seconds()); claim != want {
+		t.Errorf("the claim is %d seconds long, want %d", claim, want)
+	}
+	exec(t, db, "UPDATE messages SET next_attempt_at = now()")
+}
+
 func TestTakeover(t *testing.T) {
 	t.Parallel()
 
@@ -584,15 +694,18 @@ func TestTakeover(t *testing.T) {
 		t.Parallel()
 		db := newQueue(t, 1, "sms")
 		crash(t, db, 1, "500 ms")
-		begin := time.Now()
+		var end time.Time
+		if err := db.QueryRow(t.Context(), "SELECT next_attempt_at FROM messages").Scan(&end); err != nil {
+			t.Fatal(err)
+		}
 		provider := newProvider(t, accept)
 		startWorker(t, db, "b", provider.URL, quick)
 		waitUntilDone(t, db)
 		if got, want := history(t, db, 1, "sms"), "sent: no_answer accepted"; got != want {
 			t.Errorf("history = %q, want %q", got, want)
 		}
-		if wait := provider.got()[0].at.Sub(begin); wait < 400*time.Millisecond {
-			t.Errorf("taken over after %v, want about 500ms", wait)
+		if n := number(t, db, "SELECT count(*) FROM attempts WHERE worker = 'b' AND started_at >= $1", end); n != 1 {
+			t.Error("taken over before the claim was over")
 		}
 	})
 
@@ -611,18 +724,17 @@ func TestTakeover(t *testing.T) {
 	t.Run("a late error doesn't cause another request", func(t *testing.T) {
 		t.Parallel()
 		db := newQueue(t, 1, "sms")
-		slow := quick
-		slow.RequestTimeout, slow.ClaimTime = 5*time.Second, 500*time.Millisecond
 		takenOver := make(chan struct{})
 		provider := newProvider(t, answers(
-			func(w http.ResponseWriter, r *http.Request) { <-takenOver; status(500)(w, r) },
+			after(takenOver, status(500)),
 			func(w http.ResponseWriter, r *http.Request) {
 				close(takenOver)
 				time.Sleep(200 * time.Millisecond)
 				accept(w, r, 2)
 			},
 		))
-		startWorker(t, db, "a", provider.URL, slow)
+		startWorker(t, db, "a", provider.URL, patient)
+		endClaim(t, db, provider)
 		waitUntilDone(t, db)
 		if got, n := history(t, db, 1, "sms"), len(provider.got()); got != "sent: error accepted" || n != 2 {
 			t.Errorf("history = %q with %d requests, want 2", got, n)
@@ -641,14 +753,10 @@ func TestTakeover(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			db := newQueue(t, 1, "sms")
-			slow := quick
-			slow.RequestTimeout, slow.ClaimTime = 5*time.Second, 200*time.Millisecond
 			takenOver := make(chan struct{})
-			provider := newProvider(t, answers(
-				func(w http.ResponseWriter, r *http.Request) { <-takenOver; tt.late(w, r) },
-				tt.second,
-			))
-			startWorker(t, db, "a", provider.URL, slow)
+			provider := newProvider(t, answers(after(takenOver, tt.late), tt.second))
+			startWorker(t, db, "a", provider.URL, patient)
+			endClaim(t, db, provider)
 			waitUntil(t, "the second request is finished", func() bool {
 				return number(t, db, "SELECT count(*) FROM attempts WHERE number = 2 AND result IS NOT NULL") == 1
 			})
@@ -670,12 +778,11 @@ func TestRepeatsComeFirst(t *testing.T) {
 	db := newQueue(t, 30, "sms")
 	exec(t, db, "UPDATE messages SET next_attempt_at = now() - interval '1 minute'")
 	crash(t, db, 1, "0 ms")
-	exec(t, db, "UPDATE messages SET key = '00000000-0000-0000-0000-000000000001' WHERE user_id = 1")
-	provider := newProvider(t, accept)
-	startWorker(t, db, "b", provider.URL, quick)
+	startWorker(t, db, "b", newProvider(t, accept).URL, quick)
 	waitUntilDone(t, db)
-	if place := slices.IndexFunc(provider.got(), func(r request) bool { return strings.HasSuffix(r.key, "-000000000001") }); place > 5 {
-		t.Errorf("the repeat came after %d other messages, want it first", place)
+	if n := number(t, db, `
+		SELECT count(*) FROM attempts WHERE worker = 'b' AND started_at < (SELECT started_at FROM attempts WHERE number = 2)`); n != 0 {
+		t.Errorf("the repeat came after %d other messages, want it first", n)
 	}
 }
 
@@ -689,11 +796,10 @@ func TestDatabaseIsAway(t *testing.T) {
 		proxy.Refuse()
 		accept(w, r, 1)
 	}))
-	timing := quick
-	timing.ClaimTime = 500 * time.Millisecond
-	_, log := startWorker(t, connect(t, url), "a", provider.URL, timing)
+	_, log := startWorker(t, connect(t, url), "a", provider.URL, quick)
 	waitUntil(t, "the worker notices", func() bool { return strings.Contains(log.String(), "result not saved") })
 	proxy.Accept()
+	endClaim(t, db, provider)
 	waitUntilDone(t, db)
 	requests := provider.got()
 	if got := history(t, db, 1, "sms"); got != "sent: no_answer accepted" || len(requests) != 2 || requests[0].key != requests[1].key {

@@ -69,7 +69,7 @@ const rows: [string, (channel: ChannelProgress) => string][] = [
 </script>
 
 <template>
-  <details :open="open">
+  <details :open="open" :class="{ finished, 'not-started': !campaign.started }">
     <summary>
       <span class="brief">{{ campaign.brief }}</span>
       <span class="summary">{{ summary }}</span>
@@ -85,7 +85,7 @@ const rows: [string, (channel: ChannelProgress) => string][] = [
           </tr>
         </thead>
         <tbody>
-          <tr v-for="[name, value] in rows" :key="name">
+          <tr v-for="[name, value] in rows" :key="name" :class="{ 'requests-per-second': name === 'Requests per second' }">
             <th scope="row">{{ name }}</th>
             <td v-for="channel in campaign.channels" :key="channel.channel">{{ value(channel) }}</td>
           </tr>
@@ -113,60 +113,224 @@ const rows: [string, (channel: ChannelProgress) => string][] = [
 
 <style scoped>
 details {
-  margin-bottom: 0.75rem;
-  padding: 0.75rem;
   border: 1px solid var(--border);
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+
+  --state: var(--accent);
+  --state-text: var(--accent-stronger);
+  --state-tint: var(--accent-tint);
+}
+
+.finished {
+  --state: var(--good);
+  --state-text: var(--good);
+  --state-tint: var(--good-tint);
+}
+
+.not-started {
+  --state: var(--notice);
+  --state-text: var(--notice);
+  --state-tint: var(--notice-tint);
 }
 
 summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 1.125rem 1.5rem;
+  border-radius: var(--radius);
+  list-style: none;
   cursor: pointer;
 }
 
+summary::-webkit-details-marker {
+  display: none;
+}
+
+/* The arrow. */
+summary::after {
+  content: '';
+  width: 0.5rem;
+  height: 0.5rem;
+  border: solid var(--neutral);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-25%) rotate(45deg);
+  transition: transform 0.15s;
+}
+
+[open] > summary::after {
+  transform: translateY(25%) rotate(225deg);
+}
+
 .brief {
-  font-weight: 600;
+  font-weight: 650;
   overflow-wrap: anywhere;
 }
 
+/* A brief can have 2,000 characters. It is complete when the campaign is open. */
+details:not([open]) .brief {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 .summary {
-  display: block;
-  color: var(--neutral);
+  padding: 0.25rem 0.75rem;
+  border-radius: 1rem;
+  background: var(--state-tint);
+  color: var(--state-text);
+  font-size: 0.875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary::before {
+  content: '';
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.5rem;
+  border-radius: 50%;
+  background: var(--state);
+}
+
+details > :not(summary) {
+  margin: 0 1.5rem 1.25rem;
 }
 
 progress {
-  width: 100%;
-  margin-top: 0.75rem;
-  accent-color: var(--good);
+  display: block;
+  width: calc(100% - 3rem);
+  height: 0.625rem;
+  border: 0;
+  border-radius: 1rem;
+  background: var(--sand);
+  appearance: none;
+  overflow: hidden;
+}
+
+/* Each browser only knows its own of these, and ignores a rule that names both. */
+progress::-webkit-progress-bar {
+  background: var(--sand);
+}
+
+progress::-webkit-progress-value {
+  border-radius: 1rem;
+  background: var(--state);
+  transition: width 0.4s;
+}
+
+progress::-moz-progress-bar {
+  border-radius: 1rem;
+  background: var(--state);
 }
 
 table {
-  width: 100%;
+  width: calc(100% - 3rem);
   border-collapse: collapse;
+  font-size: 0.9375rem;
   font-variant-numeric: tabular-nums; /* so that the numbers don't jump */
 }
 
 th,
 td {
-  padding: 0.25rem 0;
+  width: 27%;
+  padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--border);
   text-align: right;
 }
 
+thead th {
+  color: var(--neutral);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+td {
+  font-weight: 600;
+}
+
 th:first-child {
+  width: auto;
+  color: var(--neutral);
   font-weight: 400;
   text-align: left;
 }
 
+tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+tbody tr:hover {
+  background: var(--page);
+}
+
+/* What happened to the messages comes first, then how the provider is doing. */
+.requests-per-second > * {
+  border-top: 2px solid var(--border-strong);
+}
+
 .note {
   color: var(--neutral);
+  font-size: 0.875rem;
+}
+
+.note:not(:last-child) {
+  margin-bottom: 0.375rem;
 }
 
 .actions {
   display: flex;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.75rem;
 }
 
 .bad {
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-small);
+  background: var(--bad-tint);
   color: var(--bad);
+}
+
+@media (max-width: 48rem) {
+  summary {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .summary {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+
+@media (max-width: 40rem) {
+  summary {
+    padding: 1rem;
+  }
+
+  details > :not(summary) {
+    margin-inline: 1rem;
+  }
+
+  progress,
+  table {
+    width: calc(100% - 2rem);
+  }
+
+  th,
+  td {
+    width: 24%;
+    padding-inline: 0.25rem;
+  }
+
+  .actions button {
+    flex: 1 1 auto;
+  }
 }
 </style>

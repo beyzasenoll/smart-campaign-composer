@@ -144,7 +144,9 @@ func TestAudienceWhenDatabaseFails(t *testing.T) {
 			proxy, databaseURL := testdb.NewProxy(t, newShop(t))
 			model := modelFunc(func() string { tt.breakIt(proxy); return cartAnswer })
 			handler, log := newHandlerWithModel(t, databaseURL, model)
-			t.Cleanup(proxy.Thaw) // before the pool closes, which waits for its connections
+			t.Cleanup(proxy.Thaw)      // before the pool closes, which waits for its connections
+			waitUntilReady(t, handler) // otherwise a slow start could use up the time before the model is asked
+			log.Reset()
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			rec := httptest.NewRecorder()

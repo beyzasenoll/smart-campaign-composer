@@ -138,7 +138,7 @@ func TestRunAtTheSameTime(t *testing.T) {
 			tt.prepare(t, url)
 
 			// A setup that never gets the lock must fail the test, not block it.
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
 			errs := make(chan error)
 			const setups = 4

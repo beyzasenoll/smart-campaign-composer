@@ -23,7 +23,7 @@ func Approve(ctx context.Context, db Database, id int64, version int32, brief st
 	err := change(ctx, db, id, func(ctx context.Context, tx pgx.Tx, saved saved) error {
 		switch {
 		case version != saved.version:
-			return ErrOldVersion
+			return OldVersionError{saved.version}
 		case brief != saved.brief:
 			return ErrOtherBrief
 		case saved.approved:
@@ -99,7 +99,7 @@ func Start(ctx context.Context, db Database, id int64, version int32) error {
 	return change(ctx, db, id, func(ctx context.Context, tx pgx.Tx, saved saved) error {
 		switch {
 		case version != saved.version:
-			return ErrOldVersion
+			return OldVersionError{saved.version}
 		case !saved.approved:
 			return ErrNotApproved
 		case saved.started:

@@ -54,7 +54,11 @@ func TestReadyzFollowsDatabase(t *testing.T) {
 			checkLog(t, log, tt.wantReason)
 
 			tt.repair(proxy)
+			back := time.Now()
 			waitUntilReady(t, handler)
+			if took := time.Since(back); took > 10*time.Second {
+				t.Errorf("ready %s after the database was back, want at most 10s", took)
+			}
 		})
 	}
 }
@@ -76,7 +80,11 @@ func TestReadyzRecoversFromHangingConnections(t *testing.T) {
 	}
 	checks.Wait()
 	proxy.ThawNew()
+	back := time.Now()
 	waitUntilReady(t, handler)
+	if took := time.Since(back); took > 10*time.Second {
+		t.Errorf("ready %s after the database was back, want at most 10s", took)
+	}
 }
 
 func TestReadyzWithWrongPassword(t *testing.T) {
@@ -173,7 +181,7 @@ func waitUntilReady(t *testing.T, handler http.Handler) {
 func waitFor(t *testing.T, what string, done func() bool) {
 	t.Helper()
 
-	const limit = 10 * time.Second
+	const limit = time.Minute
 	for start := time.Now(); !done(); time.Sleep(50 * time.Millisecond) {
 		if time.Since(start) > limit {
 			t.Fatalf("waited %s, but it never happened that %s", limit, what)

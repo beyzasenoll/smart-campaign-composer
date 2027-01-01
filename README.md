@@ -52,7 +52,8 @@ Then try to break it:
   docker kill campaign-composer-worker-1
   ```
 - **Ask the provider what it received.** `accepted` counts different messages since the setup, and matches "Sent" on
-  the page. `repeats` are requests that it recognized. `mostInOneSecond` never exceeds 100.
+  the page. `repeats` are requests that it recognized. `mostInOneSecond` must not exceed 100. The highest value we measured
+  was 97.
   ```sh
   docker compose exec provider wget -qO- http://127.0.0.1:8080/stats
   ```
@@ -160,6 +161,7 @@ The [briefs](backend/evals) and [full answers](backend/evals/results) are in the
 - A message gets at most 8 requests in about 2 minutes. If the provider is down for longer, messages fail, and the page
   can't send them again.
 - A running campaign can't be stopped.
+- The page lists the 10 newest campaigns, and older ones only while they have messages to send.
 - Each 429 pauses its channel for about 2 seconds, so big campaigns average about 60 requests per second with the
   default settings.
 - The dashboard counts rows every second. That is fine for thousands of messages, but not for millions.

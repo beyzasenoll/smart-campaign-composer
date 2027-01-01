@@ -8,9 +8,8 @@ Stack: Go backend, Vue.js frontend, Claude API.
 
 ## Status
 
-Milestones 01, `docs/specs/01-foundation.md`, 02, `docs/specs/02-audience-rules.md`, and 03,
-`docs/specs/03-claude-audience-and-content.md`, are done. Milestone 04,
-`docs/specs/04-approval-and-delivery.md`, is built but not reviewed yet.
+All four milestones are done: `docs/specs/01-foundation.md`, `docs/specs/02-audience-rules.md`,
+`docs/specs/03-claude-audience-and-content.md` and `docs/specs/04-approval-and-delivery.md`.
 
 The Go code is in `backend/`. The programs in `backend/cmd` are the API, the worker, the mock provider, the setup
 program that creates the tables and the fake customers, and the evals. All routes of the API are in
@@ -95,7 +94,8 @@ Delivery
 - Check channel consent again immediately before sending. Approval-time consent is not enough.
 - Approving twice, retrying, or restarting a worker must not create duplicate messages.
 - The limit is 100 requests per second per channel, shared across all workers. Retries count.
-- On HTTP 429, follow `Retry-After`, given as either seconds or an HTTP date.
+- On HTTP 429, follow `Retry-After`, given as either seconds or an HTTP date. The message itself never waits less than
+  its usual time.
 - If the connection drops after a send, the outcome is unknown, not failed. Retry with the same
   idempotency key, so the provider can recognize the repeat.
 - Never send real messages.

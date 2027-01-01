@@ -56,32 +56,50 @@ const format = (count: number) => count.toLocaleString('en-US')
 <style scoped>
 .text {
   display: grid;
-  gap: 0.25rem;
-  margin-top: 0.75rem;
-  padding: 0.75rem 1rem;
+  align-content: start;
+  gap: 0.625rem;
+  padding: 1.25rem;
   border: 1px solid var(--border);
-  border-radius: 0.5rem;
+  border-radius: var(--radius);
+  background: var(--surface);
   overflow-wrap: anywhere;
 }
 
+/* No shadow, because the subject and the body are two boxes that look like one. */
 .unchecked {
   border-style: dashed;
+  border-color: var(--border-strong);
   color: var(--neutral);
 }
 
 .name {
-  color: var(--neutral);
-  font-size: 0.875rem;
-  font-weight: 600;
+  color: var(--text);
+  font-size: 0.9375rem;
+  font-weight: 650;
+}
+
+.preview:not(:empty) {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.875rem 1rem;
+  border-radius: var(--radius-small);
+  background: var(--page);
 }
 
 .hint {
   color: var(--neutral);
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
 }
 
 p {
   margin: 0;
   white-space: pre-wrap;
+}
+
+@media (max-width: 40rem) {
+  .text {
+    padding: 1rem;
+  }
 }
 </style>

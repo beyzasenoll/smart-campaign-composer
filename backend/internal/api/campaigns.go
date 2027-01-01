@@ -128,10 +128,10 @@ func campaignID(r *http.Request) (int64, errorCode) {
 	return id, ""
 }
 
-// campaignErrors has what the page learns about each refusal. They are normal, so they aren't logged.
+// campaignErrors has what the page learns about each refusal, except campaign.OldVersionError. They are normal, so they
+// aren't logged.
 var campaignErrors = map[error]errorCode{
 	campaign.ErrUnknown:     unknownCampaign,
-	campaign.ErrOldVersion:  oldVersion,
 	campaign.ErrStarted:     alreadyStarted,
 	campaign.ErrOtherBrief:  briefChanged,
 	campaign.ErrNotReady:    notReady,
@@ -142,6 +142,13 @@ var campaignErrors = map[error]errorCode{
 func writeFailure(w http.ResponseWriter, r *http.Request, logger *slog.Logger, result string, err error) {
 	if errors.Is(r.Context().Err(), context.Canceled) {
 		return // The marketer is already doing something else.
+	}
+	if old, ok := errors.AsType[campaign.OldVersionError](err); ok {
+		writeJSON(w, statusCodes[oldVersion], struct {
+			errorResponse `json:",inline"`
+			Version       int32 `json:"version"`
+		}{errorResponse{oldVersion}, old.Saved})
+		return
 	}
 	for known, code := range campaignErrors {
 		if errors.Is(err, known) {
