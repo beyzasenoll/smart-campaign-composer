@@ -1,4 +1,4 @@
-# Default gitleaks rules, plus two known false alarms in Claude Code transcripts.
+# Default gitleaks rules, plus known false alarms in Claude Code transcripts.
 [extend]
 useDefault = true
 
@@ -15,3 +15,10 @@ regexes = [
   '''^oauth-2025-04-20","interleaved-thinking-2025-05-14"?$''',
   '''^turnAttributionKey":"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"?$''',
 ]
+
+[[rules.allowlists]]
+description = "Public checksums of Go modules, as in go.sum"
+condition = "AND"
+paths = ['''^ai-sessions/''']
+regexTarget = "match"
+regexes = ['''^[a-z0-9]+ v[0-9.]+ h1:[A-Za-z0-9+/]{43}=(\\n|["\s])?$''']
