@@ -51,7 +51,8 @@ days without buying. Offer 30% off, and sound friendly and brief."
 
 ## Monitoring
 
-- Live delivery status for each campaign, with metrics.
+- Live delivery status for each campaign.
+- A metrics endpoint. The path is up to us.
 - Health check endpoints.
 - Clear error messages and useful logs.
 
