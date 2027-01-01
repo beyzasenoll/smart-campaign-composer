@@ -6,8 +6,8 @@ export interface Numbers {
 }
 
 export type Answer =
-  | { answer: 'rule'; conditions: string[]; audience: Numbers }
-  | { answer: 'everyone'; audience: Numbers }
+  | { answer: 'rule'; conditions: string[]; otherCities?: string[]; audience: Numbers }
+  | { answer: 'everyone'; otherCities?: string[]; audience: Numbers }
   | { answer: 'unsupported'; parts: string[]; cities: string[] }
   | { answer: 'no_audience' }
 

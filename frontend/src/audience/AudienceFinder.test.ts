@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import AudienceFinder from './AudienceFinder.vue'
+import exampleBriefs from './exampleBriefs.json'
 
 const numbers = { matching: 1496, reachable: 416, bySms: 279, byEmail: 320 }
 const rule = {
@@ -49,6 +50,23 @@ describe('shows the audience', () => {
     await send()
     expect(result()).toContain('Everyone: all customers')
     expect(shownNumbers()['People who match']).toBe('1,496')
+  })
+
+  test.each([
+    [['Istanbul'], "Istanbul is in your brief, but wasn't used to choose people."],
+    [['Ankara', 'Izmir'], "Ankara and Izmir are in your brief, but weren't used to choose people."],
+  ])('and names cities that were not used: %s', async (otherCities, expected) => {
+    for (const found of [rule, { answer: 'everyone', audience: numbers }]) {
+      fetchMock.mockImplementation(() => answer(200, { ...found, otherCities }))
+      await send()
+      expect(result()).toContain(expected)
+    }
+  })
+
+  test('without a note when every city was used', async () => {
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await send()
+    expect(result()).not.toContain('in your brief')
   })
 
   test('with a note when nobody matches', async () => {
@@ -199,6 +217,14 @@ test.each([
 test('says that a mock model is in use', () => {
   expect(page.text()).toMatch(/mock model/i)
   expect(page.text()).toMatch(/only simple wording/i)
+})
+
+// A Go test sends these briefs to the mock.
+test('shows only example briefs from the shared file', async () => {
+  expect(page.find('textarea').attributes('placeholder')).toBe(exampleBriefs.placeholder)
+  fetchMock.mockImplementation(() => answer(200, { answer: 'no_audience' }))
+  await send()
+  expect(page.findAll('.examples li').map((example) => example.text())).toEqual(exampleBriefs.examples)
 })
 
 async function send(brief = 'Remind customers in Istanbul.') {

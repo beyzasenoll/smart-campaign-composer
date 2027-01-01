@@ -3,6 +3,7 @@ package llm_test
 import (
 	"encoding/json/v2"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +109,32 @@ func TestMockUnderstandsConditions(t *testing.T) {
 				t.Errorf("answer = %s\nwant     %s", got, want)
 			}
 		})
+	}
+}
+
+// The page shows these briefs as examples. Whoever tries one must get an audience.
+func TestMockUnderstandsExamplesOnThePage(t *testing.T) {
+	t.Parallel()
+
+	data, err := os.ReadFile("../../../frontend/src/audience/exampleBriefs.json")
+	if err != nil {
+		t.Fatalf("read the examples: %v", err)
+	}
+	var page struct {
+		Placeholder string   `json:"placeholder"`
+		Examples    []string `json:"examples"`
+	}
+	if err := json.Unmarshal(data, &page, json.RejectUnknownMembers(true)); err != nil {
+		t.Fatalf("read the examples: %v", err)
+	}
+	if page.Placeholder == "" || len(page.Examples) == 0 {
+		t.Fatalf("examples = %+v, want some", page)
+	}
+	for _, brief := range append(page.Examples, page.Placeholder) {
+		answer, err := segment.ParseAnswer([]byte(ask(t, brief)), cities)
+		if err != nil || answer.Type != segment.AnswerRule && answer.Type != segment.AnswerEveryone {
+			t.Errorf("%q: answer = %+v, %v, want an audience", brief, answer, err)
+		}
 	}
 }
 

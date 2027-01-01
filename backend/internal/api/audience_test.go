@@ -34,6 +34,7 @@ func TestAudienceRefusesRequest(t *testing.T) {
 	}{
 		{"empty brief", `{"brief":""}`, http.StatusBadRequest, "brief_empty"},
 		{"blank brief", `{"brief":" \n\t"}`, http.StatusBadRequest, "brief_empty"},
+		{"only invisible characters", `{"brief":"\u200b\ufeff \u2060"}`, http.StatusBadRequest, "brief_empty"},
 		{"no brief", `{}`, http.StatusBadRequest, "brief_empty"},
 		{"2,001 characters", `{"brief":"` + strings.Repeat("a", 2001) + `"}`, http.StatusBadRequest, "brief_too_long"},
 		{"2,001 characters with two bytes", `{"brief":"` + strings.Repeat("ş", 2001) + `"}`, http.StatusBadRequest, "brief_too_long"},
@@ -68,6 +69,7 @@ func TestAudienceWhileDatabaseIsDown(t *testing.T) {
 	// way, each character takes the most space that JSON allows.
 	for name, brief := range map[string]string{
 		"short": "secret shoppers", "2,000 characters": strings.Repeat("ş", 2000), "2,000 long characters": strings.Repeat(`\ud83d\ude42`, 2000),
+		"2,000 characters and an invisible one": strings.Repeat("a", 2000) + `\u200b`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

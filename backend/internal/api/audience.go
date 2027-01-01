@@ -36,11 +36,12 @@ const (
 )
 
 type audienceResponse struct {
-	Answer     segment.AnswerType `json:"answer"`
-	Conditions []string           `json:"conditions,omitzero"` // in plain words
-	Audience   *audienceNumbers   `json:"audience,omitzero"`
-	Parts      []string           `json:"parts,omitzero"`  // what we can't filter by
-	Cities     []string           `json:"cities,omitzero"` // what would be possible instead
+	Answer      segment.AnswerType `json:"answer"`
+	Conditions  []string           `json:"conditions,omitzero"`  // in plain words
+	OtherCities []string           `json:"otherCities,omitzero"` // in the brief, but not used to choose people
+	Audience    *audienceNumbers   `json:"audience,omitzero"`
+	Parts       []string           `json:"parts,omitzero"`  // what we can't filter by
+	Cities      []string           `json:"cities,omitzero"` // what would be possible instead
 }
 
 type audienceNumbers struct {
@@ -78,7 +79,7 @@ func handleAudience(db *pgxpool.Pool, model segment.Model, logger *slog.Logger) 
 	}
 }
 
-// readBrief returns the brief, or what is wrong with the request.
+// readBrief returns the brief without invisible characters, or what is wrong with the request.
 func readBrief(w http.ResponseWriter, r *http.Request) (string, errorCode) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAudienceBody))
 	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
@@ -90,13 +91,14 @@ func readBrief(w http.ResponseWriter, r *http.Request) (string, errorCode) {
 	if err != nil || json.Unmarshal(body, &request, json.RejectUnknownMembers(true)) != nil {
 		return "", invalidRequest
 	}
+	brief := segment.CleanBrief(request.Brief)
 	switch {
-	case strings.TrimSpace(request.Brief) == "":
+	case strings.TrimSpace(brief) == "":
 		return "", briefEmpty
-	case utf8.RuneCountInString(request.Brief) > maxBriefCharacters:
+	case utf8.RuneCountInString(brief) > maxBriefCharacters:
 		return "", briefTooLong
 	}
-	return request.Brief, ""
+	return brief, ""
 }
 
 func newAudienceResponse(p segment.Proposal) audienceResponse {
@@ -104,6 +106,7 @@ func newAudienceResponse(p segment.Proposal) audienceResponse {
 	switch p.Type {
 	case segment.AnswerRule, segment.AnswerEveryone:
 		response.Conditions = p.Rule.Describe()
+		response.OtherCities = p.OtherCities
 		numbers := audienceNumbers(p.Audience)
 		response.Audience = &numbers
 	case segment.AnswerUnsupported:

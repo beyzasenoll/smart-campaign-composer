@@ -51,6 +51,8 @@ func TestAudienceAnswers(t *testing.T) {
 		{"everyone", "Remind everyone.",
 			`{"answer":"everyone","audience":{"matching":3,"reachable":2,"bySms":1,"byEmail":1}}`},
 		{"unsupported", "Remind women in Istanbul.", `{"answer":"unsupported","parts":["women"],"cities":["Ankara","Istanbul"]}`},
+		{"invisible character in the city", `Remind every\u200bone in Anka\u200bra.`,
+			`{"answer":"rule","conditions":["live in Ankara"],"audience":{"matching":1,"reachable":1,"bySms":0,"byEmail":1}}`},
 		{"no audience", "Offer 30% off.", `{"answer":"no_audience"}`},
 	}
 	for _, tt := range tests {
@@ -65,25 +67,36 @@ func TestAudienceAnswers(t *testing.T) {
 	}
 }
 
+// The marketer must see that a city from the brief wasn't used.
+func TestAudienceNamesOtherCities(t *testing.T) {
+	t.Parallel()
+
+	model := &fakeModel{answer: `{"answer":"everyone","other_cities":["Istanbul"]}`}
+	handler, _ := newHandlerWithModel(t, newShop(t), model)
+	checkResponse(t, postAudience(handler, `{"brief":"Tell everyone about our new shop in Istanbul."}`), http.StatusOK,
+		`{"answer":"everyone","otherCities":["Istanbul"],"audience":{"matching":3,"reachable":2,"bySms":1,"byEmail":1}}`)
+}
+
 func TestAudienceWithoutUsableAnswer(t *testing.T) {
 	t.Parallel()
 
 	databaseURL := newShop(t)
 	tests := []struct {
-		name    string
-		model   *fakeModel
-		want    string
-		wantLog string
+		name       string
+		model      *fakeModel
+		wantStatus int
+		want       string
+		wantLog    string
 	}{
-		{"failure", &fakeModel{err: errors.New("secret key, secret shoppers")}, "model_failed", "the model failed"},
-		{"invalid", &fakeModel{answer: `{"answer":"secret"}`}, "invalid_answer", "invalid answer twice"},
-		{"ignores the city", &fakeModel{answer: `{"answer":"everyone"}`}, "invalid_answer", "invalid answer twice"},
+		{"failure", &fakeModel{err: errors.New("secret key, secret shoppers")}, http.StatusBadGateway, "model_failed", "the model failed"},
+		{"invalid", &fakeModel{answer: `{"answer":"secret"}`}, http.StatusBadGateway, "invalid_answer", "invalid answer twice"},
+		{"ignores the city", &fakeModel{answer: `{"answer":"everyone"}`}, http.StatusBadGateway, "invalid_answer", "invalid answer twice"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			handler, log := newHandlerWithModel(t, databaseURL, tt.model)
-			checkResponse(t, postAudience(handler, `{"brief":"secret shoppers in Istanbul"}`), http.StatusBadGateway, `{"error":"`+tt.want+`"}`)
+			checkResponse(t, postAudience(handler, `{"brief":"secret shoppers in Istanbul"}`), tt.wantStatus, `{"error":"`+tt.want+`"}`)
 			checkLog(t, log, tt.wantLog)
 			if strings.Contains(log.String(), "secret") {
 				t.Errorf("log = %q, which contains the brief or what the model said", log)

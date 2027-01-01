@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import AudienceResult from './AudienceResult.vue'
+import exampleBriefs from './exampleBriefs.json'
 import { useAudience } from './useAudience'
 
 // The API checks this too.
@@ -34,7 +35,7 @@ function submit() {
         v-model="brief"
         rows="5"
         aria-describedby="brief-length"
-        placeholder="Remind shoppers in Istanbul who left items in their basket in the last 30 days without buying. Offer 30% off, and sound friendly and brief."
+        :placeholder="exampleBriefs.placeholder"
       ></textarea>
       <div class="actions">
         <span id="brief-length" :class="{ bad: tooLong }">

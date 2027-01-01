@@ -47,9 +47,6 @@ func purchase(at time.Time) event            { return event{"purchase", at, "100
 func paid(amount string, at time.Time) event { return event{"purchase", at, amount} }
 func with(events ...event) person            { return person{events: events} }
 func ago(d time.Duration) time.Time          { return now.Add(-d) }
-func operator(field, name, values string) string {
-	return `{"field":"` + field + `","operator":"` + name + `"` + values + `}`
-}
 
 // Every case has one person, who meets the condition or not.
 func TestCountConditions(t *testing.T) {

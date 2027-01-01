@@ -78,8 +78,8 @@ func TestProposeAsksOnceMoreAfterInvalidAnswer(t *testing.T) {
 }
 
 // Our code can't judge what a brief means. But when it names a city that the audience ignores, the
-// message would reach far too many people.
-func TestProposeRejectsAudienceThatIgnoresACity(t *testing.T) {
+// message could reach far too many people. So the model has to say that the city isn't about the audience.
+func TestProposeChecksCitiesInTheBrief(t *testing.T) {
 	t.Parallel()
 
 	conn := connectWithThreePeople(t)
@@ -89,21 +89,27 @@ func TestProposeRejectsAudienceThatIgnoresACity(t *testing.T) {
 		name   string
 		brief  string
 		answer string
-		want   string // the city that is missing, or empty if the answer is fine
+		want   string // what is wrong, or empty if the answer is fine
 	}{
-		{"everyone", "Remind customers in Istanbul", everyone, "Istanbul"},
-		{"rule without a city", "Remind customers in Istanbul who left a cart", ruleAnswer(recentCart), "Istanbul"},
-		{"another city", "Remind customers in Istanbul", ruleAnswer(inAnkara), "Istanbul"},
-		{"one of two cities", "Remind customers in Istanbul or Ankara", ruleAnswer(inIstanbul), "Ankara"},
-		{"Turkish", "İstanbul'daki müşterilere hatırlat", everyone, "Istanbul"},
-		{"capital letters", "REMIND CUSTOMERS IN ISTANBUL", everyone, "Istanbul"},
-		{"with an ending", "Istanbulites get 30% off", everyone, "Istanbul"},
+		{"everyone", "Remind customers in Istanbul", everyone, ignored("Istanbul")},
+		{"rule without a city", "Remind customers in Istanbul who left a cart", ruleAnswer(recentCart), ignored("Istanbul")},
+		{"another city", "Remind customers in Istanbul", ruleAnswer(inAnkara), ignored("Istanbul")},
+		{"one of two cities", "Remind customers in Istanbul or Ankara", ruleAnswer(inIstanbul), ignored("Ankara")},
+		{"Turkish", "İstanbul'daki müşterilere hatırlat", everyone, ignored("Istanbul")},
+		{"capital letters", "REMIND CUSTOMERS IN ISTANBUL", everyone, ignored("Istanbul")},
+		{"one of two cities listed", "Remind everyone in Ankara about Istanbul", withOtherCities(everyone, `"Istanbul"`), ignored("Ankara")},
+		{"listed city isn't in the brief", "Remind everyone", withOtherCities(everyone, `"Istanbul"`), `"Istanbul", which isn't in the brief`},
+		{"listed city is only part of a word", "Remind all customers of NewAnkara", withOtherCities(everyone, `"Ankara"`), `"Ankara", which isn't in the brief`},
+
+		{"city listed", "Tell everyone about our new shop in Istanbul", withOtherCities(everyone, `"Istanbul"`), ""},
+		{"city used and another one listed", "Tell customers in Istanbul about our shop in Ankara", withOtherCities(ruleAnswer(inIstanbul), `"Ankara"`), ""},
 
 		{"city used", "Remind customers in İstanbul", ruleAnswer(inIstanbul), ""},
 		{"city excluded", "Remind customers outside Istanbul", ruleAnswer(notInIstanbul), ""},
 		{"no city named", "Remind all customers", everyone, ""},
 		{"city inside another word", "Remind all customers of NewAnkara", everyone, ""},
 		{"no audience", "Our shop in Istanbul is open", noAudience, ""},
+		{"longer word", "Remind all Istanbulites", everyone, ""},
 		{"unsupported", "Remind women in Istanbul", cannotFilterBy(`"women"`), ""},
 	}
 	for _, tt := range tests {
@@ -119,11 +125,15 @@ func TestProposeRejectsAudienceThatIgnoresACity(t *testing.T) {
 			if !errors.Is(err, segment.ErrInvalidAnswer) || !reflect.DeepEqual(got, segment.Proposal{}) {
 				t.Errorf("Propose = %+v, %v, want an error and no audience", got, err)
 			}
-			if len(model.requests) != 2 || !strings.Contains(model.requests[1].Rejected.Reason, `names the city "`+tt.want+`"`) {
-				t.Errorf("requests = %+v, want a second one that names %s", model.requests, tt.want)
+			if len(model.requests) != 2 || !strings.Contains(model.requests[1].Rejected.Reason, tt.want) {
+				t.Errorf("requests = %+v, want a second one that says %q", model.requests, tt.want)
 			}
 		})
 	}
+}
+
+func ignored(city string) string {
+	return fmt.Sprintf("names the city %q, but", city)
 }
 
 func TestProposeWithoutUsableAnswer(t *testing.T) {

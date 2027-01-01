@@ -2,6 +2,7 @@ package segment
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -20,18 +21,34 @@ func Fold(text string) string {
 	return plainLetters.Replace(text)
 }
 
-// checkCities refuses an audience that ignores a city in the brief. It can't tell what the city means, so
-// it also refuses "everyone" for "Tell everyone about our new shop in Istanbul".
+// What can follow the name of a city in Turkish, in folded letters: "Bursada", "Bursadakiler", "Bursaya",
+// "Bursanin", "Bursali", "Bursalilardan".
+const (
+	caseEnding    = `(?:n?[dt][ae]n?|[yn]?[aeiu]|n?[iu]n|y?l[ae])`
+	turkishEnding = `(?:(?:[dt][ae]ki|l[iu])(?:l[ae]r)?` + caseEnding + `?|` + caseEnding + `)`
+)
+
+// namesCity reports whether a text contains the city as a word of its own, or with a Turkish ending.
+func namesCity(text, city string) bool {
+	words := strings.FieldsFunc(Fold(text), func(r rune) bool { return !unicode.IsLetter(r) })
+	pattern := regexp.MustCompile(`(?:^| )` + regexp.QuoteMeta(Fold(city)) + turkishEnding + `?(?: |$)`)
+	return pattern.MatchString(strings.Join(words, " "))
+}
+
+// checkCities refuses an audience that ignores a city in the brief. Only the model can tell that a city
+// isn't about the audience, as in "Tell everyone about our new shop in Istanbul". It has to say so, and the
+// marketer sees it.
 func checkCities(brief string, answer Answer, cities []string) error {
 	if answer.Type != AnswerRule && answer.Type != AnswerEveryone {
 		return nil
 	}
-	words := " " + strings.Join(strings.FieldsFunc(Fold(brief), func(r rune) bool { return !unicode.IsLetter(r) }), " ")
 	for _, city := range cities {
-		named := strings.Contains(words, " "+Fold(city)) // also with an ending, as in "Istanbulda"
-		used := slices.ContainsFunc(answer.Rule.conditions, func(c condition) bool { return slices.Contains(c.cities, city) })
-		if named && !used {
-			return fmt.Errorf("the brief names the city %q, but the audience ignores it", city)
+		named, listed := namesCity(brief, city), slices.Contains(answer.OtherCities, city)
+		switch {
+		case named && !listed && !answer.Rule.uses(city):
+			return fmt.Errorf("the brief names the city %q, but it is neither in a condition nor in other_cities", city)
+		case listed && !named:
+			return fmt.Errorf("other_cities lists %q, which isn't in the brief", city)
 		}
 	}
 	return nil

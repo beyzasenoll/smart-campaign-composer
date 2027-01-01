@@ -212,6 +212,11 @@ func unmarshal(data []byte, target any) error {
 	return json.Unmarshal(data, target, json.RejectUnknownMembers(true))
 }
 
+// uses reports whether a condition includes or excludes the city.
+func (r Rule) uses(city string) bool {
+	return slices.ContainsFunc(r.conditions, func(c condition) bool { return slices.Contains(c.cities, city) })
+}
+
 // Describe says in plain words what people have to meet, one line for each condition.
 func (r Rule) Describe() []string {
 	var lines []string
