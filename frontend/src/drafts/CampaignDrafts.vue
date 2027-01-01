@@ -16,7 +16,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ modelChanged: []; done: [] }>()
 
-const { draft, state, check, error, campaign, edited, start, edit, checkAgain, show } = useDrafts()
+const { draft, state, check, error, campaign, edited, start, edit, checkAgain, replaceSaved, show } = useDrafts()
 const approval = useApproval()
 const { locked, state: approvalState, error: approvalError } = approval
 
@@ -48,10 +48,13 @@ const errors: Record<DraftError, string> = {
   already_started: "The campaign has been started already, so it can't be changed.",
 }
 
-// What only means something for an approval. Everything else is the same as for the drafts.
-const approvalErrors: Partial<Record<DraftError, string>> = {
-  old_version: 'Another version of this campaign is saved, so the one on your screen was checked and saved again. Approve it if it is right.',
-}
+const approvalProblem = computed(() => {
+  if (!approvalError.value) return ''
+  if (approvalError.value !== 'old_version') return errors[approvalError.value]
+  return state.value === 'checked'
+    ? 'Another version of this campaign was saved, so the one on your screen was checked and saved again. Approve it if it is right.'
+    : 'Another version of this campaign is saved.'
+})
 
 // An older check says nothing about the texts as they are now, and no check says anything about a new brief.
 const ready = computed(() => !props.outdated && state.value === 'checked' && check.value!.ready)
@@ -125,7 +128,17 @@ function writeAgain() {
 async function approve() {
   const changed = await approval.approve(campaign.value!, props.brief)
   if (changed) show(changed)
-  else if (approvalError.value === 'old_version') checkAgain()
+  else keepThisVersion()
+}
+
+async function startSending() {
+  await approval.start(campaign.value!)
+  keepThisVersion()
+}
+
+/** If the API has another version, the marketer gets the one on the screen to approve. */
+function keepThisVersion() {
+  if (approvalError.value === 'old_version') replaceSaved(approval.savedVersion.value)
 }
 
 defineExpose({ edited, mayReplace, locked, campaignId: computed(() => campaign.value?.id) })
@@ -170,14 +183,14 @@ watch(error, (latest) => {
       </template>
     </div>
 
-    <p v-if="approvalError" role="alert" class="bad">{{ approvalErrors[approvalError] ?? errors[approvalError] }}</p>
+    <p v-if="approvalProblem" role="alert" class="bad">{{ approvalProblem }}</p>
     <CampaignApproval
       v-if="campaign && (ready || locked)"
       :campaign="campaign"
       :state="approvalState"
       @approve="approve"
       @cancel="approval.cancel(campaign)"
-      @start="approval.start(campaign)"
+      @start="startSending"
       @done="emit('done')"
     />
   </section>

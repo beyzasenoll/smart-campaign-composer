@@ -644,6 +644,11 @@ browser can't be trusted to say what that was.
   take them only after a second request has started the sending (A-21).
 - The API accepts only `localhost` and `127.0.0.1` as its address. Another website could otherwise point its own
   domain to this computer, and the check for other websites wouldn't notice.
+- No website may show our page inside its own. It could trick a person into clicking "Approve" there, and for the API
+  that click would look like any other.
+- If the API refuses a version, it says which one is saved. The page then saves the texts on the screen as the next
+  version, and the marketer has to approve them again. Counting up by one isn't enough: if an answer gets lost, the
+  page doesn't know how far the API is.
 
 **Alternatives**
 - **Saving only at approval:** one step less, but only the page could notice an outdated draft.

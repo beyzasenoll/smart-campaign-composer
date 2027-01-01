@@ -39,6 +39,16 @@ var (
 	ErrNotApproved       = errors.New("the campaign isn't approved")
 )
 
+// OldVersionError is the ErrOldVersion that says which version is saved, so that the page can save a newer one.
+type OldVersionError struct{ Saved int32 }
+
+func (e OldVersionError) Error() string {
+	return fmt.Sprintf("%v: %d", ErrOldVersion, e.Saved)
+}
+
+// Is makes it count as ErrOldVersion.
+func (e OldVersionError) Is(target error) bool { return target == ErrOldVersion }
+
 // timeout is short, because the marketer waits, and only the database can be slow.
 const timeout = 10 * time.Second
 
@@ -80,7 +90,7 @@ func Edit(ctx context.Context, db Database, id int64, version int32, draft conte
 		case saved.started:
 			return ErrStarted
 		case version <= saved.version:
-			return ErrOldVersion
+			return OldVersionError{saved.version}
 		}
 		list, err := findRecipients(ctx, tx, saved.brief, saved.audience, saved.audienceAt)
 		if err != nil && !errors.Is(err, content.ErrNobodyReachable) {

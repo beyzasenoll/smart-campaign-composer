@@ -3,6 +3,9 @@ import { computed } from 'vue'
 import CampaignItem from './CampaignItem.vue'
 import { useCampaigns } from './useCampaigns'
 
+// The API always sends this many, and older ones only while they have messages to send.
+const newest = 10
+
 defineProps<{
   /** The campaign that the marketer is working on above. */
   current?: number
@@ -23,6 +26,9 @@ const notice = computed(() => {
     <h2 id="campaigns">Campaigns</h2>
     <p role="status" :class="{ bad: lost }">{{ notice }}</p>
     <p v-if="campaigns?.length === 0">No campaign has been approved yet.</p>
+    <p v-if="campaigns && campaigns.length >= newest">
+      These are the {{ newest }} newest campaigns, and older ones that still have messages to send.
+    </p>
     <div :class="{ old: lost }">
       <CampaignItem v-for="campaign in campaigns" :key="campaign.id" :campaign="campaign" :current="campaign.id === current" />
     </div>

@@ -75,11 +75,23 @@ export function useDrafts() {
     const result = await send(checkTimeout, (signal) => saveDraft(id, request, signal))
     if (!result) return
     if ('error' in result) {
+      skipTo(result.version)
       error.value = result.error
       state.value = 'uncheckable'
     } else {
       show(result)
     }
+  }
+
+  /** Saves the texts on the page as the newest version, although the API has another one. */
+  function replaceSaved(saved?: number) {
+    skipTo(saved)
+    return checkAgain()
+  }
+
+  /** The API accepts only a higher number than the saved one. */
+  function skipTo(saved = 0) {
+    version = Math.max(version, saved)
   }
 
   /** Shows what the API says about exactly the texts on the page. */
@@ -132,6 +144,7 @@ export function useDrafts() {
     start,
     edit,
     checkAgain,
+    replaceSaved,
     show,
   }
 }

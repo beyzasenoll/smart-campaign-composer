@@ -1,5 +1,5 @@
 import { computed, onUnmounted, readonly, ref } from 'vue'
-import { knownError, type Campaign, type Check, type DraftError } from './streamDrafts'
+import { knownError, type Campaign, type Check, type DraftError, type Failure } from './streamDrafts'
 
 // A little longer than the API takes at most, which is 10 seconds.
 const timeout = 12_000
@@ -17,6 +17,7 @@ export interface Changed {
 export function useApproval() {
   const state = ref<State>('open')
   const error = ref<DraftError>()
+  const savedVersion = ref<number>() // only for "old_version"
   let request: AbortController | undefined
 
   async function approve(campaign: Campaign, brief: string): Promise<Changed | undefined> {
@@ -44,7 +45,7 @@ export function useApproval() {
   }
 
   /** Returns nothing if the API has done it. */
-  async function send(next: State, method: string, path: string, body?: object): Promise<Failure | undefined> {
+  async function send(next: State, method: string, path: string, body?: object): Promise<Refusal | undefined> {
     state.value = next
     error.value = undefined
     const controller = new AbortController()
@@ -53,6 +54,7 @@ export function useApproval() {
     const failure = await ask(method, path, body, controller.signal)
     clearTimeout(timer)
     error.value = failure?.error
+    savedVersion.value = failure?.version
     return failure
   }
 
@@ -61,6 +63,7 @@ export function useApproval() {
   return {
     state: readonly(state),
     error: readonly(error),
+    savedVersion: readonly(savedVersion),
     /** Whether the texts and the brief must stay as they are. */
     locked: computed(() => state.value !== 'open'),
     approve,
@@ -69,9 +72,9 @@ export function useApproval() {
   }
 }
 
-type Failure = { error: DraftError } & Partial<Changed>
+type Refusal = Failure & Partial<Changed>
 
-async function ask(method: string, path: string, body: object | undefined, signal: AbortSignal): Promise<Failure | undefined> {
+async function ask(method: string, path: string, body: object | undefined, signal: AbortSignal): Promise<Refusal | undefined> {
   try {
     const response = await fetch(`/api/campaigns/${path}`, {
       method,

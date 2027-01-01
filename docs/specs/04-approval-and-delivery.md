@@ -27,6 +27,9 @@ Built in three steps, with a review after each.
   - the draft isn't ready, or nobody can be reached
   - the texts or the brief aren't the ones on the screen
   - the list of recipients has changed. The page then shows the new numbers, and the marketer can approve again
+
+  If another version is saved, the page saves the one on the screen as the newest, and the marketer can approve that.
+  This also works after an answer got lost.
   (verified: `TestApproveRefused`, `TestApproveRefusesChangedRecipients`, `TestTimeDoesNotChangeTheRecipients`, `TestApproval`,
   `CampaignDrafts.test.ts`, and in Docker with a browser)
 - [x] AC-4: After approval, the page locks the texts. "Change" unlocks them, cancels the approval and deletes the
@@ -35,8 +38,10 @@ Built in three steps, with a review after each.
 - [x] AC-5: "Start sending" works only for an approved campaign. After that, neither the campaign nor its list can
   be changed. Approving or starting twice, even at the same moment, has no further effect.
   (verified: `TestStart`, `TestManyClicksAtOnce`, `TestStartAndEditAtOnce`, `TestApproval`, `TestTableRules`)
-- [x] AC-6: The API refuses requests to any address other than `localhost` and `127.0.0.1`.
-  (verified: `TestOnlyLocalAddresses`, and in Docker through the page's web server)
+- [x] AC-6: The API refuses requests to any address other than `localhost` and `127.0.0.1`. Other
+  websites can't show the page inside their own.
+  (verified: `TestOnlyLocalAddresses`, and in Docker through the page's web server, including the header
+  `Content-Security-Policy`)
 
 ### Step 2: Delivery
 
@@ -84,8 +89,9 @@ Built in three steps, with a review after each.
 
 ### Step 3: Dashboard and metrics
 
-- [x] AC-17: The page lists approved and started campaigns, also after a reload. An approved one can be started there, or
-  its approval cancelled.
+- [x] AC-17: The page lists approved and started campaigns, also after a reload: the 10 newest, and older ones that still
+  have messages to send. If some can be missing, it says so. An approved one can be started there, or its approval
+  cancelled.
   (verified: `TestLatest`, `TestLatestShowsWhatMatters`, `CampaignList.test.ts`, and in Docker with a browser)
 - [x] AC-18: For each channel of a campaign, the page shows how many messages are waiting, sent, skipped, failed and
   unknown, and also requests per second, repeats, 429s, the average response time and a pause. It updates within 2

@@ -79,6 +79,15 @@ test('says that there are no campaigns only when it knows that', async () => {
   expect(source().url).toBe('/api/campaigns/events')
 })
 
+// The API sends the 10 newest and all that still have work to do.
+test('says when older campaigns can be missing', async () => {
+  const campaigns = Array.from({ length: 10 }, (_, i) => campaign({ id: i + 1 }))
+  await arrives(...campaigns.slice(1))
+  expect(page.text()).not.toContain('newest')
+  await arrives(...campaigns)
+  expect(page.text()).toContain('10 newest')
+})
+
 test('shows the numbers of each channel', async () => {
   await arrives(campaign())
   expect(page.findAll('thead th').map((cell) => cell.text())).toEqual(['', 'SMS', 'Email'])
