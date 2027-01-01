@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -14,6 +15,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 
+	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/content"
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/segment"
 )
 
@@ -31,8 +33,13 @@ const (
 	maxTokens = 8000
 )
 
-//go:embed audience.md
-var audienceInstructions string
+var (
+	//go:embed audience.md
+	audienceInstructions string
+
+	//go:embed draft.md
+	draftInstructions string
+)
 
 // Claude is the real model. Every request costs money and sends the brief to Anthropic.
 type Claude struct {
@@ -68,19 +75,72 @@ func NewClaude(key, model string, logger *slog.Logger, options ...option.Request
 
 // ProposeAudience implements segment.Model. Claude gets our instructions, the brief and the cities.
 func (c *Claude) ProposeAudience(ctx context.Context, request segment.Request) ([]byte, error) {
-	type rejection struct {
-		Answer string `json:"answer"`
-		Reason string `json:"reason"`
-	}
-	input := struct {
+	params, err := c.params(audienceInstructions, segment.AnswerSchema(request.Cities), struct {
 		Brief    string     `json:"brief"`
 		Cities   []string   `json:"cities"`
 		Rejected *rejection `json:"rejected,omitzero"`
-	}{Brief: request.Brief, Cities: request.Cities}
-	if r := request.Rejected; r != nil {
-		input.Rejected = &rejection{string(r.Answer), r.Reason}
+	}{request.Brief, request.Cities, newRejection(request.Rejected)})
+	if err != nil {
+		return nil, err
 	}
-	return c.ask(ctx, audienceInstructions, input, segment.AnswerSchema(request.Cities))
+	message, err := c.client.Messages.New(ctx, params)
+	if err != nil {
+		c.logUnreadable(ctx, err)
+		return nil, err
+	}
+	return c.finish(message)
+}
+
+// WriteDraft implements content.Model. Claude gets only our instructions and the brief.
+func (c *Claude) WriteDraft(ctx context.Context, request content.Request, onPiece func(string)) ([]byte, error) {
+	params, err := c.params(draftInstructions, content.DraftSchema(), struct {
+		Brief    string     `json:"brief"`
+		Rejected *rejection `json:"rejected,omitzero"`
+	}{request.Brief, newRejection(request.Rejected)})
+	if err != nil {
+		return nil, err
+	}
+	var response *http.Response
+	stream := c.client.Messages.NewStreaming(ctx, params, option.WithResponseInto(&response))
+	defer stream.Close()
+	if err := stream.Err(); err != nil {
+		return nil, err // logFailure has logged it
+	}
+
+	var message anthropic.Message
+	for stream.Next() {
+		event := stream.Current()
+		if err := message.Accumulate(event); err != nil {
+			c.logBrokenOff(ctx, response)
+			return nil, err
+		}
+		if delta, ok := event.AsAny().(anthropic.ContentBlockDeltaEvent); ok {
+			if text, ok := delta.Delta.AsAny().(anthropic.TextDelta); ok {
+				onPiece(text.Text)
+			}
+		}
+	}
+	// A complete answer always says why it ended.
+	if err := stream.Err(); err != nil || message.StopReason == "" {
+		c.logBrokenOff(ctx, response)
+		return nil, cmp.Or(err, errBrokenOff)
+	}
+	return c.finish(&message)
+}
+
+var errBrokenOff = errors.New("Claude's answer broke off")
+
+// rejection is a segment.Rejection as Claude sees it.
+type rejection struct {
+	Answer string `json:"answer"`
+	Reason string `json:"reason"`
+}
+
+func newRejection(r *segment.Rejection) *rejection {
+	if r == nil {
+		return nil
+	}
+	return &rejection{string(r.Answer), r.Reason}
 }
 
 // AudiencePromptVersion changes whenever our instructions or the schema change.
@@ -92,14 +152,14 @@ func AudiencePromptVersion() (string, error) {
 	return fmt.Sprintf("%x", sha256.Sum256(append([]byte(audienceInstructions), schema...)))[:8], nil
 }
 
-// ask sends the input as JSON. In JSON, no text can end its own value, so the brief can't pretend to be
-// anything else.
-func (c *Claude) ask(ctx context.Context, instructions string, input any, schema map[string]any) ([]byte, error) {
+// params returns a request with the input as JSON. In JSON, no text can end its own value, so the brief can't
+// pretend to be anything else.
+func (c *Claude) params(instructions string, schema map[string]any, input any) (anthropic.MessageNewParams, error) {
 	data, err := json.Marshal(input)
 	if err != nil {
-		return nil, errors.New("write the request to Claude") // the original error could quote the brief
+		return anthropic.MessageNewParams{}, errors.New("write the request to Claude") // the original error could quote the brief
 	}
-	message, err := c.client.Messages.New(ctx, anthropic.MessageNewParams{
+	return anthropic.MessageNewParams{
 		Model:     anthropic.Model(c.model),
 		MaxTokens: maxTokens,
 		System:    []anthropic.TextBlockParam{{Text: instructions}},
@@ -108,12 +168,11 @@ func (c *Claude) ask(ctx context.Context, instructions string, input any, schema
 			Effort: Effort,
 			Format: anthropic.JSONOutputFormatParam{Schema: schema},
 		},
-	})
-	if err != nil {
-		c.logUnreadable(ctx, err)
-		return nil, err
-	}
+	}, nil
+}
 
+// finish returns the JSON in a complete message, or says why there is none.
+func (c *Claude) finish(message *anthropic.Message) ([]byte, error) {
 	text := lastText(message)
 	if c.OnReply != nil {
 		c.OnReply(Reply{text, string(message.StopReason), message.Usage.InputTokens, message.Usage.OutputTokens})
@@ -143,8 +202,8 @@ func (c *Claude) ask(ctx context.Context, instructions string, input any, schema
 func lastText(message *anthropic.Message) string {
 	var text string
 	for _, block := range message.Content {
-		if b, ok := block.AsAny().(anthropic.TextBlock); ok {
-			text = b.Text
+		if block.Type == "text" {
+			text = block.Text
 		}
 	}
 	return text
@@ -173,6 +232,14 @@ func (c *Claude) logUnreadable(ctx context.Context, err error) {
 	_, notConnected := errors.AsType[*url.Error](err)
 	if !answered && !notConnected && ctx.Err() == nil {
 		c.logger.Warn("request to Claude failed", "reason", "the answer can't be read")
+	}
+}
+
+// logBrokenOff logs a problem after the answer has started. Claude isn't asked again then, because the marketer
+// has already seen a part of it.
+func (c *Claude) logBrokenOff(ctx context.Context, response *http.Response) {
+	if ctx.Err() == nil { // otherwise it was too late, or the marketer has left
+		c.logger.Warn("request to Claude failed", "reason", "the answer broke off", "request_id", response.Header.Get("Request-Id"))
 	}
 }
 
