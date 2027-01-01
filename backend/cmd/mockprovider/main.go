@@ -66,6 +66,7 @@ func readShares(getenv func(string) string) (provider.Shares, error) {
 		{"PROVIDER_REJECTED_PERCENT", getenv("PROVIDER_REJECTED_PERCENT"), &shares.Rejected},
 		{"PROVIDER_LOST_PERCENT", getenv("PROVIDER_LOST_PERCENT"), &shares.Lost},
 		{"PROVIDER_SILENT_PERCENT", getenv("PROVIDER_SILENT_PERCENT"), &shares.Silent},
+		{"PROVIDER_SLOW_PERCENT", getenv("PROVIDER_SLOW_PERCENT"), &shares.Slow},
 	} {
 		share, err := strconv.ParseFloat(s.value, 64)
 		if err != nil {

@@ -41,11 +41,12 @@ Built in three steps, with a review after each.
 ### Step 2: Delivery
 
 **Mock provider**
-- [x] AC-7: It accepts SMS and emails over HTTP and sends nothing. Most requests succeed. Some are slow, rejected, or
-  answered with 5xx or 429, and some lose the connection before or after the message was accepted. `Retry-After` comes
-  as seconds or as a date. More than 100 requests in a second on one channel also get a 429. The shares can be set in
-  `.env`.
-  (verified: `TestFaults`, `TestShares`, `TestRetryAfterInBothFormats`, `TestLimitsEachChannel`, `TestReadShares`)
+- [x] AC-7: It accepts SMS and emails over HTTP and sends nothing. Most requests succeed. Some are slow (1 to 3
+  seconds), rejected, or answered with 5xx or 429, and some lose the connection before or after the message was
+  accepted. `Retry-After` comes as seconds or as a date. More than 100 requests in a second on one channel also get a
+  429. The shares can be set in `.env`.
+  (verified: `TestFaults`, `TestShares`, `TestSlowAnswers`, `TestRetryAfterInBothFormats`, `TestLimitsEachChannel`,
+  `TestReadShares`, and in Docker)
 - [x] AC-8: It accepts each idempotency key only once, also if two requests arrive together or it was restarted in
   between. A repeat gets the same answer and is counted.
   (verified: `TestAcceptsEachKeyOnce`, `TestAcceptsSimultaneousRequestsOnce`)

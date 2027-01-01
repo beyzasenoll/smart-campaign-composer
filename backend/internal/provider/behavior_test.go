@@ -36,6 +36,30 @@ func TestShares(t *testing.T) {
 	}
 }
 
+func TestSlowAnswers(t *testing.T) {
+	t.Parallel()
+
+	for _, share := range []float64{0, 25, 100} {
+		behavior, err := provider.Shares{Error: 90, Slow: share}.Behavior() // any answer can be slow, also an error
+		if err != nil {
+			t.Fatal(err)
+		}
+		const requests = 100_000
+		slow := 0
+		for range requests {
+			switch delay := behavior.Delay(); {
+			case delay >= time.Second && delay <= 3*time.Second:
+				slow++
+			case delay < 20*time.Millisecond || delay > 200*time.Millisecond:
+				t.Fatalf("delay = %v, want 20 to 200 ms, or 1 to 3 s", delay)
+			}
+		}
+		if got := 100 * float64(slow) / requests; math.Abs(got-share) > 1 {
+			t.Errorf("%.1f%% are slow, want %v%%", got, share)
+		}
+	}
+}
+
 func TestSharesAtTheLimits(t *testing.T) {
 	t.Parallel()
 
@@ -49,6 +73,10 @@ func TestSharesAtTheLimits(t *testing.T) {
 		"more than everything":  {provider.Shares{Error: 60, Lost: 41}, 0, false},
 		"less than nothing":     {provider.Shares{Error: -1}, 0, false},
 		"no number":             {provider.Shares{Silent: math.NaN()}, 0, false},
+		"everything is slow":    {provider.Shares{Slow: 100}, provider.None, true},
+		"slower than possible":  {provider.Shares{Slow: 101}, 0, false},
+		"less than never slow":  {provider.Shares{Slow: -1}, 0, false},
+		"slow is no number":     {provider.Shares{Slow: math.NaN()}, 0, false},
 	} {
 		behavior, err := tt.shares.Behavior()
 		if (err == nil) != tt.valid {

@@ -16,6 +16,7 @@ func env(changes map[string]string) func(string) string {
 		"PROVIDER_REJECTED_PERCENT":  "1",
 		"PROVIDER_LOST_PERCENT":      "2",
 		"PROVIDER_SILENT_PERCENT":    "0",
+		"PROVIDER_SLOW_PERCENT":      "4",
 	}
 	for name, value := range changes {
 		all[name] = value
@@ -27,7 +28,7 @@ func TestReadShares(t *testing.T) {
 	t.Parallel()
 
 	got, err := readShares(env(nil))
-	if want := (provider.Shares{Error: 3, Throttled: 0.2, Rejected: 1, Lost: 2}); err != nil || got != want {
+	if want := (provider.Shares{Error: 3, Throttled: 0.2, Rejected: 1, Lost: 2, Slow: 4}); err != nil || got != want {
 		t.Errorf("shares = %+v, %v, want %+v", got, err, want)
 	}
 }

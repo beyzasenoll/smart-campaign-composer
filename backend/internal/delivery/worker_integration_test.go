@@ -218,6 +218,12 @@ func lost(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 
 func silent(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
 
+// slow takes as long as the slowest answers of the mock provider.
+func slow(w http.ResponseWriter, r *http.Request) {
+	time.Sleep(3 * time.Second)
+	accept(w, r, 1)
+}
+
 func TestTwoWorkersSendEachMessageOnce(t *testing.T) {
 	t.Parallel()
 
@@ -263,6 +269,7 @@ func TestResults(t *testing.T) {
 		want    string
 	}{
 		"accepted":             {nil, "sent: accepted"},
+		"slow":                 {[]http.HandlerFunc{slow}, "sent: accepted"},
 		"server error":         {[]http.HandlerFunc{status(500), status(503)}, "sent: error error accepted"},
 		"connection lost":      {[]http.HandlerFunc{lost}, "sent: no_answer accepted"},
 		"no answer in time":    {[]http.HandlerFunc{silent}, "sent: no_answer accepted"},
