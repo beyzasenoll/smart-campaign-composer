@@ -5,7 +5,8 @@ import CampaignDrafts from './CampaignDrafts.vue'
 const brief = 'Remind customers in Istanbul.'
 const selection = { answer: 'rule', rule: { conditions: [{ field: 'city', operator: 'in', cities: ['Istanbul'] }] } }
 const draft = { sms: 'Hi {{first_name}}', subject: 'News <b>today</b>', body: 'Hi {{first_name}},\n\nbye' }
-const ready = { ready: true, problems: [] }
+const preview = { sms: 'Hi Muhammed Abdurrahman', subject: 'News <b>today</b>', body: 'Hi Muhammed Abdurrahman,\n\nbye' }
+const ready = { ready: true, problems: [], preview }
 
 const fetchMock = vi.fn()
 let page: VueWrapper
@@ -87,6 +88,7 @@ describe('when a draft is not ready', () => {
       draft,
       check: {
         ready: false,
+        preview,
         problems: [
           { part: 'sms', kind: 'too_long', limit: 160, longest: 171, people: 1200 },
           { part: 'sms', kind: 'unknown_variable', found: '{{email}}' },
@@ -116,7 +118,7 @@ describe('when a draft is not ready', () => {
 
   test('can ask for new ones', async () => {
     await open()
-    await finish({ draft, check: { ready: false, problems: [{ part: 'body', kind: 'empty' }] } })
+    await finish({ draft, check: { ready: false, preview, problems: [{ part: 'body', kind: 'empty' }] } })
     await page.find('button').trigger('click')
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(texts()).toEqual({})
@@ -199,6 +201,207 @@ test('stops the request when it is removed from the page', async () => {
   expect(vi.getTimerCount()).toBe(0)
 })
 
+describe('shows each text as the recipient with the longest result gets it', () => {
+  const previews = () => page.findAll('.preview').map((text) => text.text())
+
+  test('with its length', async () => {
+    await open()
+    await finish({ draft, check: ready })
+    expect(previews()).toHaveLength(3)
+    expect(previews()[0]).toContain('Hi Muhammed Abdurrahman')
+    expect(previews()[0]).toContain('23 / 160 characters')
+    expect(previews()[1]).toContain('News <b>today</b>')
+    expect(previews()[1]).toContain('17 / 80 characters')
+    expect(previews()[2]).toContain('Hi Muhammed Abdurrahman,')
+    expect(page.find('.preview b').exists()).toBe(false)
+  })
+
+  test('counting an emoji as one character, like the API', async () => {
+    await open()
+    await finish({ draft, check: { ...ready, preview: { ...preview, sms: 'ş🙂' } } })
+    expect(previews()[0]).toContain('2 / 160 characters')
+  })
+
+  test('or says that nobody gets it', async () => {
+    await open()
+    await finish({ draft, check: { ...ready, preview: { subject: 'a', body: 'b' } } })
+    expect(previews()[0]).toContain('Nobody in this audience can be reached by SMS')
+    expect(previews()[1]).not.toContain('Nobody')
+  })
+
+  test('without that note for an empty text, which nobody can get', async () => {
+    await open()
+    await finish({ draft: { ...draft, sms: '' }, check: { ready: false, preview: { subject: 'a', body: 'b' }, problems: [{ part: 'sms', kind: 'empty' }] } })
+    expect(page.text()).not.toContain('Nobody')
+  })
+})
+
+describe('editing', () => {
+  const notReady = { ready: false, preview: { ...preview, sms: '' }, problems: [{ part: 'sms', kind: 'empty' }] }
+  const checks = () => fetchMock.mock.calls.filter(([url]) => url === '/api/drafts/check')
+
+  /** What the API answers to the checks, in this order. */
+  async function openFinished(...answers: (() => Promise<Response>)[]) {
+    vi.useFakeTimers()
+    fetchMock.mockImplementation((url: string, options: RequestInit) =>
+      url === '/api/drafts/check' ? cancelable(answers.shift()!(), options.signal!) : streamingAnswer(url, options),
+    )
+    await open()
+    await finish({ draft, check: ready })
+  }
+
+  async function edit(name: string, text: string) {
+    await page.findAll('.text').find((field) => field.find('.name').text() === name)!.find('textarea').setValue(text)
+  }
+
+  test('checks the new text, and shows it as ready only after that', async () => {
+    await openFinished(() => answer(200, { ...ready, preview: { ...preview, sms: 'new' } }))
+    await edit('SMS', 'new')
+    expect(status()).toContain('Checking')
+    expect(page.text()).not.toMatch(/ready/i)
+    expect(page.find('.good').exists()).toBe(false)
+    expect(checks()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    expect(JSON.parse(checks()[0]![1].body)).toEqual({ brief, audience: selection, draft: { ...draft, sms: 'new' } })
+    expect(status()).toContain('Ready')
+    expect(page.find('.preview').text()).toContain('new')
+    expect(texts().SMS).toBe('new')
+  })
+
+  test.each([
+    ['SMS', 'sms'],
+    ['Email subject', 'subject'],
+    ['Email body', 'body'],
+  ])('is possible for the %s, and names new problems', async (name, part) => {
+    await openFinished(() => answer(200, notReady))
+    await edit(name, 'changed')
+    await vi.advanceTimersByTimeAsync(400)
+    await settle()
+    expect(JSON.parse(checks()[0]![1].body).draft).toEqual({ ...draft, [part]: 'changed' })
+    expect(texts()[name]).toBe('changed')
+    expect(status()).toContain('Not ready')
+    expect(page.find('.problems').text()).toContain('The SMS is empty')
+  })
+
+  test('sends one check for fast typing', async () => {
+    await openFinished(() => answer(200, ready))
+    for (const text of ['n', 'ne', 'new']) {
+      await edit('SMS', text)
+      await vi.advanceTimersByTimeAsync(399)
+    }
+    expect(checks()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(checks()).toHaveLength(1)
+    expect(JSON.parse(checks()[0]![1].body).draft.sms).toBe('new')
+  })
+
+  test('ignores the answer for an older text', async () => {
+    const replies: ((response: Response) => void)[] = []
+    const later = () => new Promise<Response>((resolve) => replies.push(resolve))
+    await openFinished(later, later)
+    await edit('SMS', '')
+    await vi.advanceTimersByTimeAsync(400)
+    await edit('SMS', 'new')
+    expect(checks()[0]![1].signal.aborted).toBe(true)
+    replies[0]!(await answer(200, ready))
+    await settle()
+    expect(status()).toContain('Checking')
+    await vi.advanceTimersByTimeAsync(400)
+    replies[0]!(await answer(200, ready))
+    await settle()
+    expect(status()).toContain('Checking')
+    replies[1]!(await answer(200, notReady))
+    await settle()
+    expect(status()).toContain('Not ready')
+  })
+
+  test.each([
+    ['there is no connection', () => Promise.reject(new TypeError('Failed to fetch')), 0, 'connection'],
+    ['the database is down', () => answer(503, { error: 'database_unavailable' }), 0, "customer data isn't available"],
+    ['another page answers', () => Promise.resolve(new Response('<html></html>')), 0, 'connection'],
+    ['the answer is no check', () => answer(200, {}), 0, 'connection'],
+    ['there is no answer', () => new Promise<Response>(() => {}), 12_000, 'connection'],
+  ])('does not show a text as ready when %s, and can check it again', async (_name, reply, after, message) => {
+    await openFinished(reply, () => answer(200, ready))
+    await edit('SMS', 'new')
+    await vi.advanceTimersByTimeAsync(400 + after)
+    await settle()
+    expect(status()).toContain("couldn't be checked")
+    expect(status()).toContain(message)
+    expect(page.text()).not.toContain('Ready')
+    expect(texts().SMS).toBe('new')
+    await page.find('button').trigger('click')
+    await settle()
+    expect(status()).toContain('Ready')
+    expect(JSON.parse(checks()[1]![1].body).draft.sms).toBe('new')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  describe('asks before the model replaces the edited texts', () => {
+    const confirm = vi.fn()
+    const drafts = () => fetchMock.mock.calls.filter(([url]) => url === '/api/drafts')
+    const writeAgain = () => page.findAll('button').find((button) => button.text() === 'Write the messages again')!.trigger('click')
+
+    beforeEach(() => {
+      confirm.mockReset()
+      vi.stubGlobal('confirm', confirm)
+    })
+
+    async function editTo(text: string) {
+      await edit('SMS', text)
+      await vi.advanceTimersByTimeAsync(400)
+      await settle()
+    }
+
+    test('and keeps them if the answer is no', async () => {
+      await openFinished(() => answer(200, notReady))
+      await editTo('mine')
+      confirm.mockReturnValue(false)
+      await writeAgain()
+      await settle()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(confirm.mock.calls[0]![0]).toContain('your changes')
+      expect(drafts()).toHaveLength(1)
+      expect(texts().SMS).toBe('mine')
+      expect(status()).toContain('Not ready')
+    })
+
+    test('and writes new ones if the answer is yes', async () => {
+      await openFinished(() => answer(200, notReady))
+      await editTo('mine')
+      confirm.mockReturnValue(true)
+      await writeAgain()
+      await settle()
+      expect(drafts()).toHaveLength(2)
+      expect(texts()).toEqual({})
+      // The new texts have no edits.
+      await finish({ draft, check: notReady })
+      await writeAgain()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(drafts()).toHaveLength(3)
+    })
+
+    test('but not if nothing has been edited, or every edit was undone', async () => {
+      await openFinished(() => answer(200, notReady), () => answer(200, notReady))
+      await editTo('mine')
+      await editTo(draft.sms)
+      await writeAgain()
+      expect(confirm).not.toHaveBeenCalled()
+      expect(drafts()).toHaveLength(2)
+    })
+  })
+
+  test('stops when it is removed from the page', async () => {
+    await openFinished()
+    await edit('SMS', 'new')
+    page.unmount()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(checks()).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
 // Browsers keep a page in memory for the back button, and its request would go on.
 test('stops the request when the marketer goes to another page, and can start again after coming back', async () => {
   await open()
@@ -248,6 +451,14 @@ function streamingAnswer(_url: string, options: RequestInit) {
   return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }))
 }
 
+/** Like a real request, it ends when the page cancels it. */
+function cancelable(reply: Promise<Response>, signal: AbortSignal) {
+  return new Promise<Response>((resolve, reject) => {
+    reply.then(resolve, reject)
+    signal.addEventListener('abort', () => reject(signal.reason))
+  })
+}
+
 function events(text: string) {
   return Promise.resolve(new Response(text, { headers: { 'Content-Type': 'text/event-stream' } }))
 }
@@ -262,5 +473,10 @@ function status() {
 
 /** The texts on the page with their names. */
 function texts() {
-  return Object.fromEntries(page.findAll('.text').map((text) => [text.find('h3').text(), text.find('p').element.textContent]))
+  return Object.fromEntries(
+    page.findAll('.text').map((text) => {
+      const field = text.find('textarea')
+      return [text.find('.name').text(), field.exists() ? field.element.value : text.find('p').element.textContent]
+    }),
+  )
 }

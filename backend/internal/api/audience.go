@@ -29,6 +29,7 @@ const (
 	modelChanged        errorCode = "model_changed"
 	briefEmpty          errorCode = "brief_empty"
 	briefTooLong        errorCode = "brief_too_long"
+	draftTooLong        errorCode = "draft_too_long"
 	briefRefused        errorCode = "brief_refused"
 	modelFailed         errorCode = "model_failed"
 	invalidAnswer       errorCode = "invalid_answer"
@@ -42,6 +43,7 @@ var statusCodes = map[errorCode]int{
 	modelChanged:        http.StatusConflict,
 	briefEmpty:          http.StatusBadRequest,
 	briefTooLong:        http.StatusBadRequest,
+	draftTooLong:        http.StatusBadRequest,
 	briefRefused:        http.StatusUnprocessableEntity,
 	modelFailed:         http.StatusBadGateway,
 	invalidAnswer:       http.StatusBadGateway,
@@ -72,7 +74,7 @@ type audienceNumbers struct {
 func handleAudience(db Database, model segment.Model, reader reader, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var request briefRequest
-		problem := readRequest(w, r, maxAudienceBody, &request)
+		problem := readRequest(w, r, maxAudienceBody, briefTooLong, &request)
 		if problem == "" {
 			problem = request.check(reader)
 		}
@@ -123,21 +125,27 @@ func (r *briefRequest) check(actual reader) errorCode {
 	if r.Reader != actual {
 		return modelChanged
 	}
-	r.Brief = segment.CleanBrief(r.Brief)
+	return cleanBrief(&r.Brief)
+}
+
+// cleanBrief removes invisible characters from the brief, and returns what is wrong with it.
+func cleanBrief(brief *string) errorCode {
+	*brief = segment.CleanBrief(*brief)
 	switch {
-	case strings.TrimSpace(r.Brief) == "":
+	case strings.TrimSpace(*brief) == "":
 		return briefEmpty
-	case utf8.RuneCountInString(r.Brief) > maxBriefCharacters:
+	case utf8.RuneCountInString(*brief) > maxBriefCharacters:
 		return briefTooLong
 	}
 	return ""
 }
 
-// readRequest reads the JSON of a request with at most this many bytes, and returns what is wrong with it.
-func readRequest(w http.ResponseWriter, r *http.Request, limit int64, request any) errorCode {
+// readRequest reads the JSON of a request, and returns what is wrong with it. If it has more bytes than the
+// limit, that is the given error.
+func readRequest(w http.ResponseWriter, r *http.Request, limit int64, tooLong errorCode, request any) errorCode {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-		return briefTooLong // nothing else in a request can be large
+		return tooLong
 	}
 	if err != nil || json.Unmarshal(body, request, json.RejectUnknownMembers(true)) != nil {
 		return invalidRequest

@@ -38,8 +38,13 @@ var (
 	ErrNobodyReachable = errors.New("nobody in the audience can be reached")
 )
 
-// writeTimeout covers everything between the request and the checked draft: both attempts and the database.
-const writeTimeout = 60 * time.Second
+const (
+	// writeTimeout covers everything between the request and the checked draft: both attempts and the database.
+	writeTimeout = 60 * time.Second
+
+	// recheckTimeout is short, because the marketer waits for every change, and only the database can be slow.
+	recheckTimeout = 10 * time.Second
+)
 
 // Write asks the model for a draft for the audience, and checks it. The audience is the JSON of a
 // segment.Answer. It comes from the page, so it is checked like the answer of a model. The draft can have
@@ -52,22 +57,43 @@ func Write(ctx context.Context, db segment.Database, model Model, brief string, 
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 
-	cities, err := segment.Cities(ctx, db)
+	people, err := recipients(ctx, db, brief, audience, now)
 	if err != nil {
 		return Draft{}, Check{}, err
+	}
+	return ask(ctx, model, Request{Brief: brief}, people, watcher)
+}
+
+// Recheck checks a draft after the marketer has changed it, like Write does. It asks no model.
+func Recheck(ctx context.Context, db segment.Database, brief string, audience []byte, draft Draft, now time.Time) (Check, error) {
+	ctx, cancel := context.WithTimeout(ctx, recheckTimeout)
+	defer cancel()
+
+	people, err := recipients(ctx, db, brief, audience, now)
+	if err != nil {
+		return Check{}, err
+	}
+	return CheckDraft(draft, people), nil
+}
+
+// recipients returns who can be reached in an audience from the page.
+func recipients(ctx context.Context, db segment.Database, brief string, audience []byte, now time.Time) ([]segment.Group, error) {
+	cities, err := segment.Cities(ctx, db)
+	if err != nil {
+		return nil, err
 	}
 	answer, err := segment.CheckAnswer(audience, brief, cities)
 	if err != nil || answer.Type != segment.AnswerRule && answer.Type != segment.AnswerEveryone {
-		return Draft{}, Check{}, ErrInvalidAudience
+		return nil, ErrInvalidAudience
 	}
-	recipients, err := segment.Recipients(ctx, db, answer.Rule, now)
+	people, err := segment.Recipients(ctx, db, answer.Rule, now)
 	if err != nil {
-		return Draft{}, Check{}, err
+		return nil, err
 	}
-	if len(recipients) == 0 {
-		return Draft{}, Check{}, ErrNobodyReachable
+	if len(people) == 0 {
+		return nil, ErrNobodyReachable
 	}
-	return ask(ctx, model, Request{Brief: brief}, recipients, watcher)
+	return people, nil
 }
 
 // ask returns the first draft without problems. If the last one has problems too, it returns that one, because

@@ -234,3 +234,31 @@ func TestCheckDraftSplitForSomeRecipients(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckDraftPreview(t *testing.T) {
+	t.Parallel()
+
+	draft := content.Draft{SMS: "{{first_name}}!", Subject: "{{city}}", Body: "{{first_name}} in {{city}}"}
+	inAntalya := segment.Group{FirstName: "Mert", City: "Antalya", ByEmail: 1}
+	tests := []struct {
+		name       string
+		recipients []segment.Group
+		want       content.Draft
+	}{
+		// Each text has its own longest version, and only people on its channel count.
+		{"longest for each text", []segment.Group{ada, ayse, inAntalya}, content.Draft{SMS: "Ayşe!", Subject: "Antalya", Body: "Mert in Antalya"}},
+		{"in another order", []segment.Group{inAntalya, ayse, ada}, content.Draft{SMS: "Ayşe!", Subject: "Antalya", Body: "Mert in Antalya"}},
+		{"nobody by SMS", []segment.Group{onlyEmail}, content.Draft{Subject: "Istanbul", Body: "Muhammed Abdurrahman in Istanbul"}},
+		{"nobody by email", []segment.Group{onlySMS}, content.Draft{SMS: "Muhammed Abdurrahman!"}},
+		// "ş" has two bytes, but is one character.
+		{"characters, not bytes", []segment.Group{{FirstName: "şşş", City: "a", BySMS: 1}, {FirstName: "aaaa", City: "a", BySMS: 1}}, content.Draft{SMS: "aaaa!"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := content.CheckDraft(draft, tt.recipients).Preview; got != tt.want {
+				t.Errorf("preview = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}

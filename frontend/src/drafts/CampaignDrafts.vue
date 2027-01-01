@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, watch } from 'vue'
 import type { Model } from '../audience/useModel'
+import DraftText from './DraftText.vue'
 import type { DraftError, Part, Problem } from './streamDrafts'
 import { useDrafts } from './useDrafts'
 
 const props = defineProps<{ brief: string; selection: unknown; model: Model | undefined }>()
 const emit = defineEmits<{ modelChanged: [] }>()
 
-const { draft, state, check, error, start } = useDrafts()
+const { draft, state, check, error, edited, start, edit, checkAgain } = useDrafts()
 
-const parts: { part: Part; title: string }[] = [
-  { part: 'sms', title: 'SMS' },
-  { part: 'subject', title: 'Email subject' },
-  { part: 'body', title: 'Email body' },
+const parts: { part: Part; name: string; channel: string; limit?: number; rows: number }[] = [
+  { part: 'sms', name: 'SMS', channel: 'SMS', limit: 160, rows: 3 },
+  { part: 'subject', name: 'Email subject', channel: 'email', limit: 80, rows: 1 },
+  { part: 'body', name: 'Email body', channel: 'email', rows: 10 },
 ]
 const names: Record<Part, string> = { sms: 'The SMS', subject: 'The email subject', body: 'The email body' }
 
@@ -24,10 +25,15 @@ const errors: Record<DraftError, string> = {
   nobody_reachable: 'Nobody in this audience can be reached anymore. Find the audience again.',
   database_unavailable: "The customer data isn't available right now. Try again in a moment.",
   brief_too_long: 'The brief is too long.',
+  draft_too_long: 'The texts are far too long. Shorten them.',
   brief_empty: 'The brief is empty.',
   invalid_request: "The application couldn't read the request. Reload the page and try again.",
   disconnected: 'The connection to the application broke off. Check the system status below, then try again.',
 }
+
+// An older check says nothing about the texts as they are now.
+const ready = computed(() => state.value === 'checked' && check.value!.ready)
+const bad = computed(() => state.value === 'uncheckable' || state.value === 'failed' || (state.value === 'checked' && !ready.value))
 
 const started = computed(() => parts.some(({ part }) => draft.value[part] !== ''))
 const status = computed(() => {
@@ -40,15 +46,18 @@ const status = computed(() => {
       return started.value
         ? 'The model is writing the draft again. These texts are not checked yet.'
         : 'The draft had a problem, so the model is correcting it…'
-    case 'finished':
-      return check.value!.ready
+    case 'checking':
+      return 'Checking your change…'
+    case 'checked':
+      return ready.value
         ? 'Ready: the texts fit for every recipient. They are not approved, and nothing has been sent.'
-        : 'Not ready. These problems have to be corrected first:'
+        : 'Not ready. Correct these problems first:'
+    case 'uncheckable':
+      return `This version couldn't be checked. ${errors[error.value!]}`
     case 'failed':
       return errors[error.value!]
   }
 })
-const canRetry = computed(() => state.value === 'failed' || check.value?.ready === false)
 
 const format = (count: number) => count.toLocaleString('en-US')
 const people = (count: number) => (count === 1 ? '1 person' : `${format(count)} people`)
@@ -75,6 +84,17 @@ function write() {
   if (props.model) start({ brief: props.brief, reader: props.model, audience: props.selection })
 }
 
+/** Asks the marketer before edited texts are lost. Without edits, there is nothing to ask. */
+function mayReplace() {
+  return !edited.value || window.confirm('The model will write all three texts again, and your changes will be lost. Continue?')
+}
+
+function writeAgain() {
+  if (mayReplace()) write()
+}
+
+defineExpose({ mayReplace })
+
 onMounted(write)
 watch(error, (latest) => {
   if (latest === 'model_changed') emit('modelChanged')
@@ -84,34 +104,40 @@ watch(error, (latest) => {
 <template>
   <section class="drafts" aria-labelledby="drafts">
     <h2 id="drafts">Messages</h2>
-    <p role="status" :class="{ bad: canRetry, good: check?.ready }">{{ status }}</p>
-    <ul v-if="check && !check.ready" class="problems">
-      <li v-for="(problem, i) in check.problems" :key="i">{{ describe(problem) }}</li>
-    </ul>
-    <p v-if="check?.split" class="warning">
-      Phone networks will split this SMS for {{ people(check.split.people) }}, into up to {{ check.split.parts }} parts.
-      That can cost more. It happens with long texts, and with letters such as "ş" or emojis already after 70 characters.
-    </p>
-    <button v-if="canRetry" type="button" :disabled="!model" @click="write">Write the messages again</button>
+    <p role="status" :class="{ bad, good: ready }">{{ status }}</p>
 
-    <template v-for="{ part, title } in parts" :key="part">
-      <div v-if="draft[part] !== '' || check" class="text" :class="{ unchecked: !check }">
-        <h3>{{ title }}</h3>
-        <p>{{ draft[part] }}</p>
-      </div>
-    </template>
+    <!-- During a new check, the old result stays in gray. Otherwise the page would jump while typing. -->
+    <div :class="{ outdated: state !== 'checked' }">
+      <ul v-if="check && !check.ready" class="problems">
+        <li v-for="(problem, i) in check.problems" :key="i">{{ describe(problem) }}</li>
+      </ul>
+      <p v-if="check?.split" class="warning">
+        Phone networks will split this SMS for {{ people(check.split.people) }}, into up to {{ check.split.parts }} parts.
+        That can cost more. It happens with long texts, and with letters such as "ş" or emojis already after 70
+        characters.
+      </p>
+    </div>
+    <button v-if="state === 'uncheckable'" type="button" @click="checkAgain">Check again</button>
+    <button v-else-if="bad" type="button" :disabled="!model" @click="writeAgain">Write the messages again</button>
+
+    <div :class="{ 'outdated-previews': check && state !== 'checked' }">
+      <template v-for="{ part, ...details } in parts" :key="part">
+        <DraftText
+          v-if="check || draft[part] !== ''"
+          v-bind="details"
+          :text="draft[part]"
+          :checked="check !== undefined"
+          :preview="check?.preview[part]"
+          @edit="(text) => edit(part, text)"
+        />
+      </template>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .drafts {
   margin-top: 1.5rem;
-}
-
-h3 {
-  margin: 0;
-  color: var(--neutral);
-  font-size: 0.875rem;
 }
 
 .good {
@@ -127,21 +153,8 @@ h3 {
   border-left: 3px solid var(--neutral);
 }
 
-.text {
-  margin-top: 0.75rem;
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  overflow-wrap: anywhere;
-}
-
-.text p {
-  margin: 0.25rem 0 0;
-  white-space: pre-wrap;
-}
-
-.unchecked {
-  border-style: dashed;
-  color: var(--neutral);
+.outdated,
+.outdated-previews :deep(.preview) {
+  opacity: 0.5;
 }
 </style>

@@ -572,6 +572,9 @@ goes to Anthropic and costs money.
   problem is an event of its own, `failed`.
 - If a draft breaks a rule, Claude gets one more try with the reason. If the second one does too, the
   marketer sees it with its problems, because a text can be corrected by hand. An audience can't.
+- After an edit, the page asks the backend to check all three texts, 0.4 seconds after the last key. No model
+  takes part. The rules exist only once, in Go, and only the backend knows the recipients. Each text comes back
+  as the recipient with the longest result would get it.
 
 **Alternatives**
 - **Plain text with markers between the parts:** streams every part word by word, but nothing guarantees

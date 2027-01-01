@@ -13,13 +13,18 @@ import (
 type Fake struct {
 	Err   error // the answer to every query
 	Empty bool  // nobody can be reached
+	Hangs bool  // queries for several rows end only with their context
 }
 
 // Ping implements api.Database.
 func (f Fake) Ping(context.Context) error { return f.Err }
 
 // Query returns the city or the person, whichever the query is about.
-func (f Fake) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+func (f Fake) Query(ctx context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	if f.Hangs {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if strings.Contains(sql, "DISTINCT city") {
 		return &fakeRows{values: []string{"Istanbul"}}, f.Err
 	}

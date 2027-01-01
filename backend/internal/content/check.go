@@ -63,6 +63,10 @@ type Split struct {
 type Check struct {
 	Problems []Problem
 	Split    *Split // nil if nobody gets several parts
+
+	// Preview has each text as the recipient with the longest result gets it, because that is where limits
+	// matter. A text is empty if nobody can be reached on its channel.
+	Preview Draft
 }
 
 // CheckDraft looks for everything that is wrong with a draft for these recipients. It never changes a text.
@@ -70,6 +74,7 @@ func CheckDraft(d Draft, recipients []segment.Group) Check {
 	sms := Problem{Part: SMS, Kind: TooLong, Limit: maxSMS}
 	subject := Problem{Part: Subject, Kind: TooLong, Limit: maxSubject}
 	var split Split
+	var preview Draft
 	for _, group := range recipients {
 		text := d.For(group)
 		sms.measure(text.SMS, group.BySMS)
@@ -78,6 +83,13 @@ func CheckDraft(d Draft, recipients []segment.Group) Check {
 			split.People += group.BySMS
 			split.Parts = max(split.Parts, parts)
 		}
+		if group.BySMS > 0 {
+			preview.SMS = longer(preview.SMS, text.SMS)
+		}
+		if group.ByEmail > 0 {
+			preview.Subject = longer(preview.Subject, text.Subject)
+			preview.Body = longer(preview.Body, text.Body)
+		}
 	}
 	// Everyone gets nearly the same body, so its limit is for the text with variables.
 	body := Problem{Part: Body, Kind: TooLong, Limit: maxBody}
@@ -85,7 +97,7 @@ func CheckDraft(d Draft, recipients []segment.Group) Check {
 		body.Longest = length
 	}
 
-	var c Check
+	c := Check{Preview: preview}
 	for _, part := range []struct {
 		text    string
 		tooLong Problem
@@ -99,6 +111,13 @@ func CheckDraft(d Draft, recipients []segment.Group) Check {
 		c.Split = &split
 	}
 	return c
+}
+
+func longer(a, b string) string {
+	if utf8.RuneCountInString(b) > utf8.RuneCountInString(a) {
+		return b
+	}
+	return a
 }
 
 // measure adds the people who would get this text, if it is too long.

@@ -120,9 +120,10 @@ Built in four steps, with a review after each.
   before the whole answer is finished. They are marked as unchecked and can't be edited yet. This also works
   through the page's web server in Docker.
   (verified: `CampaignDrafts.test.ts`, `TestDraftsArriveBeforeTheAnswerIsComplete`, and in Docker with a browser)
-- [ ] AC-23: A complete answer is checked against AC-18 and AC-19. If it isn't ready, the model gets one more
+- [x] AC-23: A complete answer is checked against AC-18 and AC-19. If it isn't ready, the model gets one more
   try with the reasons, and the page says that the draft is being corrected. If the second one isn't ready
   either, the marketer sees it with its problems and can edit it.
+  (verified: `TestWriteAsksForOneCorrection`, `TestDraftsArriveAsEvents`, `CampaignDrafts.test.ts`)
 - [x] AC-24: The marketer gets an error and no drafts in these cases. They can start again without asking for
   a new audience.
   - Claude refuses or fails, as in AC-5 and AC-6
@@ -144,11 +145,14 @@ Built in four steps, with a review after each.
 
 ### Step 4: Editing
 
-- [ ] AC-28: The marketer can edit all three texts. The backend checks every change as in AC-18 to AC-20. The
+- [x] AC-28: The marketer can edit all three texts. The backend checks every change as in AC-18 to AC-20. The
   page shows a draft as ready only if the latest check was for exactly this text. While a check is running,
   or if it fails, the draft isn't shown as ready.
-- [ ] AC-29: The page shows each text as a real recipient would get it, with the variables filled in. It
+  (verified: `TestRecheck`, `TestRecheckTimeout`, `TestCheckEditedDraft`, `TestDraftsForAnAudience`,
+  `CampaignDrafts.test.ts`, and in the browser with the mock)
+- [x] AC-29: The page shows each text as a real recipient would get it, with the variables filled in. It
   uses the recipient with the longest result, because that is where limits matter.
+  (verified: `TestCheckDraftPreview`, `CampaignDrafts.test.ts`, and in the browser with the mock)
 
 **Evals for drafts**
 - [ ] AC-30: Each draft is checked by code for these points. Tests prove each check with made-up drafts.
@@ -221,7 +225,7 @@ Comparing Sonnet with Opus and Haiku is a separate run. It happens only if the u
 | `{{ first_name }}`, `{{First_Name}}` or `{first_name}` | AC-18 (an error that names it) |
 | An edit arrives while an older one is still being checked | AC-28 |
 | The page sends a changed audience rule | Checked again like a model's answer, see D-19 |
-| Sending a brief again after editing | The new drafts replace the old ones and the edits |
+| Sending a brief again after editing, or "Write the messages again" | The page asks first. Only after a yes do the new drafts replace the edits (`CampaignDrafts.test.ts`, `AudienceFinder.test.ts`) |
 
 ## Out of scope
 

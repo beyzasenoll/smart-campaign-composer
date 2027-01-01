@@ -20,6 +20,9 @@ const (
 	// A browser that doesn't read must not keep the request open for longer. Writing the texts takes at most
 	// 60 seconds.
 	maxDraftsTime = 70 * time.Second
+
+	// Enough for texts that are several times too long, so that the marketer learns by how much.
+	maxCheckBody = maxDraftsBody + 100_000
 )
 
 type draftsRequest struct {
@@ -36,6 +39,20 @@ type checkResponse struct {
 	Ready    bool              `json:"ready"`
 	Problems []content.Problem `json:"problems"`
 	Split    *content.Split    `json:"split,omitzero"`
+	Preview  preview           `json:"preview"`
+}
+
+// preview leaves out the texts for a channel on which nobody can be reached.
+type preview struct {
+	SMS     string `json:"sms,omitzero"`
+	Subject string `json:"subject,omitzero"`
+	Body    string `json:"body,omitzero"`
+}
+
+type checkRequest struct {
+	Brief    string         `json:"brief"`
+	Audience jsontext.Value `json:"audience"`
+	Draft    content.Draft  `json:"draft"`
 }
 
 // handleDrafts writes the texts for an audience. The answer is a stream of events: each new piece as "text",
@@ -44,7 +61,7 @@ type checkResponse struct {
 func handleDrafts(db Database, model content.Model, reader reader, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var request draftsRequest
-		problem := readRequest(w, r, maxDraftsBody, &request)
+		problem := readRequest(w, r, maxDraftsBody, briefTooLong, &request)
 		if problem == "" {
 			problem = request.check(reader)
 		}
@@ -66,13 +83,8 @@ func handleDrafts(db Database, model content.Model, reader reader, logger *slog.
 			return
 		case errors.Is(r.Context().Err(), context.Canceled):
 			return // The marketer is gone, so nobody needs an answer and nothing is broken.
-		case errors.Is(err, content.ErrInvalidAudience):
-			problem = invalidRequest
-		case errors.Is(err, content.ErrNobodyReachable):
-			problem = nobodyReachable
-		default:
-			problem = logFailure(logger, "no drafts", err)
 		}
+		problem = draftFailure(logger, "no drafts", err)
 		if events.started {
 			events.send("failed", errorResponse{problem})
 		} else {
@@ -81,8 +93,19 @@ func handleDrafts(db Database, model content.Model, reader reader, logger *slog.
 	}
 }
 
+// draftFailure is logFailure for the errors of the content package too.
+func draftFailure(logger *slog.Logger, result string, err error) errorCode {
+	switch {
+	case errors.Is(err, content.ErrInvalidAudience):
+		return invalidRequest
+	case errors.Is(err, content.ErrNobodyReachable):
+		return nobodyReachable
+	}
+	return logFailure(logger, result, err)
+}
+
 func newCheckResponse(check content.Check) checkResponse {
-	return checkResponse{len(check.Problems) == 0, check.Problems, check.Split}
+	return checkResponse{len(check.Problems) == 0, check.Problems, check.Split, preview(check.Preview)}
 }
 
 // eventStream sends Server-Sent Events. It implements content.Watcher.
@@ -117,4 +140,29 @@ func (s *eventStream) send(event string, data any) {
 	json.MarshalWrite(s.w, data)
 	fmt.Fprint(s.w, "\n\n")
 	s.connection.Flush()
+}
+
+// handleCheck checks a draft that the marketer has changed. No model takes part, so it doesn't matter who reads
+// briefs at the moment.
+func handleCheck(db Database, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var request checkRequest
+		problem := readRequest(w, r, maxCheckBody, draftTooLong, &request)
+		if problem == "" {
+			problem = cleanBrief(&request.Brief)
+		}
+		if problem != "" {
+			writeError(w, problem)
+			return
+		}
+		check, err := content.Recheck(r.Context(), db, request.Brief, request.Audience, request.Draft, time.Now())
+		switch {
+		case err == nil:
+			writeJSON(w, http.StatusOK, newCheckResponse(check))
+		case errors.Is(r.Context().Err(), context.Canceled):
+			// The marketer is already writing something else.
+		default:
+			writeError(w, draftFailure(logger, "no check", err))
+		}
+	}
 }

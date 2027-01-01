@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import CampaignDrafts from '../drafts/CampaignDrafts.vue'
 import AudienceResult from './AudienceResult.vue'
 import exampleBriefs from './exampleBriefs.json'
@@ -27,8 +27,11 @@ const whyNoDrafts = computed(() =>
   result.value && 'audience' in result.value ? 'nobody can be reached' : 'there is no audience',
 )
 
+const drafts = useTemplateRef('drafts')
+
+// A new audience also gets new messages.
 function submit() {
-  if (canSend.value && model.value) send(model.value)
+  if (canSend.value && model.value && (drafts.value?.mayReplace() ?? true)) send(model.value)
 }
 
 watch(result, (latest) => {
@@ -77,7 +80,14 @@ watch(result, (latest) => {
     </div>
 
     <!-- It disappears with the audience, and stops its request then. -->
-    <CampaignDrafts v-if="selection" :brief="brief" :selection="selection" :model="model" @model-changed="refresh" />
+    <CampaignDrafts
+      v-if="selection"
+      ref="drafts"
+      :brief="brief"
+      :selection="selection"
+      :model="model"
+      @model-changed="refresh"
+    />
   </section>
 </template>
 
@@ -96,16 +106,6 @@ form {
 
 label {
   font-weight: 600;
-}
-
-textarea {
-  box-sizing: border-box;
-  width: 100%;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  font: inherit;
-  resize: vertical;
 }
 
 .actions {

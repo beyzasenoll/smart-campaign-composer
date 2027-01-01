@@ -16,6 +16,8 @@ export interface Check {
   ready: boolean
   problems: Problem[]
   split?: { people: number; parts: number }
+  /** Each text as the recipient with the longest result gets it. It is missing if nobody gets this text. */
+  preview: Partial<Draft>
 }
 
 const apiErrors = [
@@ -26,6 +28,7 @@ const apiErrors = [
   'nobody_reachable',
   'database_unavailable',
   'brief_too_long',
+  'draft_too_long',
   'brief_empty',
   'invalid_request',
 ] as const
@@ -72,7 +75,8 @@ export async function streamDrafts(
   return { error: 'disconnected' }
 }
 
-function knownError(body: { error?: DraftError }): { error: DraftError } {
+/** The error in an answer of the API. Everything else isn't from the API. */
+export function knownError(body: { error?: DraftError }): { error: DraftError } {
   const error = apiErrors.find((known) => known === body?.error)
   return { error: error ?? 'disconnected' }
 }

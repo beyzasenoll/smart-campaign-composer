@@ -334,6 +334,21 @@ describe('the drafts', () => {
     expect(JSON.parse(draftsMock.mock.calls[1]![1].body).brief).toBe('second')
   })
 
+  test.each([false, true])('are replaced after an edit only if the marketer agrees: %s', async (agrees) => {
+    const confirm = vi.fn(() => agrees)
+    vi.stubGlobal('confirm', confirm)
+    const draft = { sms: 'a', subject: 'b', body: 'c' }
+    const finished = JSON.stringify({ draft, check: { ready: true, problems: [], preview: draft } })
+    draftsMock.mockImplementation(() => Promise.resolve(new Response(`event: finished\ndata: ${finished}\n\n`)))
+    fetchMock.mockImplementation(() => answer(200, rule))
+    await send()
+    await page.find('.drafts textarea').setValue('mine')
+    await send()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(agrees ? 2 : 1)
+    expect(page.find<HTMLTextAreaElement>('.drafts textarea').element.value).toBe(agrees ? 'a' : 'mine')
+  })
+
   test('show the new model when it has changed, and keep the audience', async () => {
     fetchMock.mockImplementation(() => answer(200, rule))
     draftsMock.mockImplementation(() => answer(409, { error: 'model_changed' }))

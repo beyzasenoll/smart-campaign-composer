@@ -38,6 +38,7 @@ func NewHandler(db Database, model Model, modelName string, logger *slog.Logger)
 	mux.HandleFunc("GET /api/model", handleModel(reader))
 	mux.HandleFunc("POST /api/audience", handleAudience(db, model, reader, logger))
 	mux.HandleFunc("POST /api/drafts", handleDrafts(db, model, reader, logger))
+	mux.HandleFunc("POST /api/drafts/check", handleCheck(db, logger))
 	return mux
 }
 

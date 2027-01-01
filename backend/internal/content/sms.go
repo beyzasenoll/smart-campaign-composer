@@ -12,48 +12,43 @@ const (
 	gsmTwice = "\f^{}\\[~]|€"
 )
 
+// gsmSizes has the places that each character of the alphabet takes, and 0 for all others.
+var gsmSizes = func() (sizes ['€' + 1]int) {
+	for _, r := range gsmOnce {
+		sizes[r] = 1
+	}
+	for _, r := range gsmTwice {
+		sizes[r] = 2
+	}
+	return sizes
+}()
+
+func gsmSize(r rune) int {
+	if int(r) >= len(gsmSizes) {
+		return 0
+	}
+	return gsmSizes[r]
+}
+
 // smsParts returns in how many parts a phone network sends the text. Each part of a split text has a little
 // less room, because it also says where it belongs.
 func smsParts(text string) int {
-	sizes, single, split := gsmSizes(text), 160, 153
-	if sizes == nil {
-		sizes, single, split = utf16Sizes(text), 70, 67
+	size, single, split := gsmSize, 160, 153
+	if strings.ContainsFunc(text, func(r rune) bool { return gsmSize(r) == 0 }) {
+		size, single, split = utf16.RuneLen, 70, 67
 	}
 	total, parts, used := 0, 1, 0
-	for _, size := range sizes {
-		total += size
-		if used+size > split { // a character never continues in the next part
+	for _, r := range text {
+		places := size(r)
+		total += places
+		if used+places > split { // a character never continues in the next part
 			parts++
 			used = 0
 		}
-		used += size
+		used += places
 	}
 	if total <= single {
 		return 1
 	}
 	return parts
-}
-
-// gsmSizes returns the places that each character takes, or nil if one isn't in the alphabet.
-func gsmSizes(text string) []int {
-	var sizes []int
-	for _, r := range text {
-		switch {
-		case strings.ContainsRune(gsmOnce, r):
-			sizes = append(sizes, 1)
-		case strings.ContainsRune(gsmTwice, r):
-			sizes = append(sizes, 2)
-		default:
-			return nil
-		}
-	}
-	return sizes
-}
-
-func utf16Sizes(text string) []int {
-	var sizes []int
-	for _, r := range text {
-		sizes = append(sizes, utf16.RuneLen(r))
-	}
-	return sizes
 }

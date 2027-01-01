@@ -13,10 +13,10 @@ Milestone 03, `docs/specs/03-claude-audience-and-content.md`, is in progress: st
 Editing the drafts is missing.
 
 The Go code is in `backend/`: so far the API with `/healthz`, `/readyz`, `GET /api/model`,
-`POST /api/audience` and `POST /api/drafts`, the setup program that creates the tables and the fake
-customers, and the evals. The page is in `frontend/`. It finds the audience for a brief and shows the drafts
-while they are written, with Claude, or with a mock model if there is no API key. It also shows the system
-status.
+`POST /api/audience`, `POST /api/drafts` and `POST /api/drafts/check`, the setup program that creates the
+tables and the fake customers, and the evals. The page is in `frontend/`. It finds the audience for a brief,
+shows the drafts while they are written, and checks every edit. It uses Claude, or a mock model if there is no
+API key. It also shows the system status.
 
 ## Commands
 

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/beyzasenoll/smart-campaign-composer/backend/internal/api"
@@ -46,6 +47,7 @@ func (m *draftModel) WriteDraft(_ context.Context, _ content.Request, onPiece fu
 const (
 	draftRequest = `{"brief":"Remind secret shoppers","reader":{"provider":"mock"},"audience":{"answer":"everyone"}}`
 	goodDraft    = `{"sms":"Hi {{first_name}}","subject":"News","body":"secret <b>\n"}`
+	goodCheck    = `{"ready":true,"problems":[],"preview":{"sms":"Hi Ada","subject":"News","body":"secret <b>\n"}}`
 )
 
 func newDraftHandler(db api.Database, model content.Model) (http.Handler, *bytes.Buffer) {
@@ -59,6 +61,12 @@ func postDrafts(handler http.Handler, body string) *httptest.ResponseRecorder {
 	return rec
 }
 
+func postCheck(handler http.Handler, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/drafts/check", strings.NewReader(body)))
+	return rec
+}
+
 func event(name, data string) string { return "event: " + name + "\ndata: " + data + "\n\n" }
 
 func TestDraftsArriveAsEvents(t *testing.T) {
@@ -68,7 +76,7 @@ func TestDraftsArriveAsEvents(t *testing.T) {
 	goodEvents := event("text", `{"part":"sms","text":"Hi {{first_"}`) +
 		event("text", `{"part":"sms","text":"name}}"}`) + event("text", `{"part":"subject","text":"News"}`) +
 		event("text", `{"part":"body","text":"secret <b>\n"}`) +
-		event("finished", `{"draft":`+goodDraft+`,"check":{"ready":true,"problems":[]}}`)
+		event("finished", `{"draft":`+goodDraft+`,"check":`+goodCheck+`}`)
 	long := `{"sms":"` + strings.Repeat("ş", 161) + `","subject":"{{x}}","body":"a"}`
 
 	tests := []struct {
@@ -85,7 +93,7 @@ func TestDraftsArriveAsEvents(t *testing.T) {
 				event("text", `{"part":"subject","text":"{{x}}"}`)+event("text", `{"part":"body","text":"a"}`)+"|", 2) +
 				event("finished", `{"draft":`+long+`,"check":{"ready":false,"problems":[`+
 					`{"part":"sms","kind":"too_long","limit":160,"longest":161,"people":1},`+
-					`{"part":"subject","kind":"unknown_variable","found":"{{x}}"}],"split":{"people":1,"parts":3}}}`), ""},
+					`{"part":"subject","kind":"unknown_variable","found":"{{x}}"}],"split":{"people":1,"parts":3},"preview":`+long+`}}`), ""},
 		{"broken off", []draftReply{{[]string{`{"sms":"secret`}, errors.New("secret error")}},
 			event("text", `{"part":"sms","text":"secret"}`) + event("failed", `{"error":"model_failed"}`), "the model failed"},
 		{"refused halfway", []draftReply{{[]string{`{"sms":"secret`}, segment.ErrRefused}},
@@ -276,4 +284,70 @@ func TestAudienceCanBeSentBack(t *testing.T) {
 	if rec := postAudience(handler, `{"brief":"Hello","reader":{"provider":"mock"}}`); strings.Contains(rec.Body.String(), "selection") {
 		t.Errorf("response = %s, want no selection without an audience", rec.Body)
 	}
+}
+
+func TestCheckEditedDraft(t *testing.T) {
+	t.Parallel()
+
+	request := func(draft string) string {
+		return `{"brief":"Remind secret shoppers","audience":{"answer":"everyone"},"draft":` + draft + `}`
+	}
+	longBody := strings.Repeat("ş", 9000)
+	tests := []struct {
+		name       string
+		db         testdb.Fake
+		body       string
+		wantStatus int
+		want       string
+		wantLog    string // empty if nothing is logged
+	}{
+		{"ready", testdb.Fake{}, request(goodDraft), 200, goodCheck, ""},
+		{"not ready", testdb.Fake{}, request(`{"sms":"","subject":"b","body":"` + longBody + `"}`), 200,
+			`{"ready":false,"problems":[{"part":"sms","kind":"empty"},{"part":"body","kind":"too_long","limit":5000,"longest":9000}],` +
+				`"preview":{"subject":"b","body":"` + longBody + `"}}`, ""},
+		{"text missing", testdb.Fake{}, request(`{"sms":"a","subject":"b"}`), 200,
+			`{"ready":false,"problems":[{"part":"body","kind":"empty"}],"preview":{"sms":"a","subject":"b"}}`, ""},
+		{"endless", testdb.Fake{}, request(`{"sms":"` + strings.Repeat("a", 200_000) + `","subject":"b","body":"c"}`), 400, `{"error":"draft_too_long"}`, ""},
+		{"nobody can be reached", testdb.Fake{Empty: true}, request(goodDraft), 409, `{"error":"nobody_reachable"}`, ""},
+		{"database down", testdb.Fake{Err: errors.New("secret address")}, request(goodDraft), 503, `{"error":"database_unavailable"}`, "no check"},
+		{"no brief", testdb.Fake{}, `{"audience":{"answer":"everyone"},"draft":` + goodDraft + `}`, 400, `{"error":"brief_empty"}`, ""},
+		{"no audience", testdb.Fake{}, `{"brief":"Hello","draft":` + goodDraft + `}`, 400, `{"error":"invalid_request"}`, ""},
+		{"audience of another brief", testdb.Fake{}, `{"brief":"People in Istanbul","audience":{"answer":"everyone"},"draft":` + goodDraft + `}`, 400, `{"error":"invalid_request"}`, ""},
+		{"unknown value", testdb.Fake{}, request(`{"sms":"a","subject":"b","body":"c","approved":true}`), 400, `{"error":"invalid_request"}`, ""},
+		{"not JSON", testdb.Fake{}, `Hello`, 400, `{"error":"invalid_request"}`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			model := &draftModel{}
+			handler, log := newDraftHandler(tt.db, model)
+			checkResponse(t, postCheck(handler, tt.body), tt.wantStatus, tt.want)
+			if model.asked > 0 {
+				t.Error("the model was asked")
+			}
+			if tt.wantLog == "" && log.Len() > 0 || !strings.Contains(log.String(), tt.wantLog) || strings.Contains(log.String(), "secret") {
+				t.Errorf("log = %q, want only %q", log, tt.wantLog)
+			}
+		})
+	}
+}
+
+// A marketer who goes on writing cancels the older check.
+func TestCheckEditedDraftCanceledByClient(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		handler, log := newDraftHandler(testdb.Fake{Hangs: true}, &draftModel{})
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		start := time.Now()
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/drafts/check",
+			strings.NewReader(`{"brief":"Hello","audience":{"answer":"everyone"},"draft":`+goodDraft+`}`)))
+		if took := time.Since(start); took != time.Second {
+			t.Errorf("the database was asked for %v, want it to stop with the request after 1 second", took)
+		}
+		if log.Len() > 0 {
+			t.Errorf("log = %q, want nothing", log)
+		}
+	})
 }
